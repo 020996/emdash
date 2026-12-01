@@ -14,7 +14,9 @@ start only when the user picks a conversation.
 - When the pane is empty, the empty state lists the task's conversations, most recent first.
   Clicking one opens its tab, which resumes the agent session (`--resume`). "New conversation"
   stays; the "Open file" action is removed (⌘K still opens the palette).
-- A brand-new task still opens its initial conversation, as today.
+- Creating a task starts an agent only when the create-task prompt is non-empty (issue context alone
+  does not count); otherwise the new task opens to the empty pane with only "New conversation".
+  A task created with a prompt opens its initial conversation, as today.
 
 ## Non-goals
 

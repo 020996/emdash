@@ -40,6 +40,17 @@ function makeInitialConversationState(
 }
 
 describe('buildInitialConversation', () => {
+  it('starts no conversation when the prompt is empty, even with issue context', () => {
+    expect(
+      buildInitialConversation(
+        makeInitialConversationState(agent('claude'), false, {
+          prompt: '   ',
+          issueContext: 'Pinned issue context',
+        })
+      )
+    ).toBeUndefined();
+  });
+
   it('uses the draft auto-approve value for supported providers', () => {
     expect(buildInitialConversation(makeInitialConversationState(agent('claude'), true))).toEqual(
       expect.objectContaining({ provider: 'claude', autoApprove: true })

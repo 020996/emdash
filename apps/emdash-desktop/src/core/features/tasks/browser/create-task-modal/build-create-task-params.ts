@@ -38,7 +38,8 @@ export function buildInitialConversation(
   state: InitialConversationState
 ): NonNullable<TaskConfig['initialConversation']> | undefined {
   const { provider } = state;
-  if (!provider) return undefined;
+  // A task starts an agent only when given a prompt; otherwise it opens to its empty pane.
+  if (!provider || !state.prompt.trim()) return undefined;
   const type = state.useChatUi ? 'acp' : 'pty';
 
   return {

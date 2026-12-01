@@ -21,7 +21,6 @@ import {
 } from '@core/features/tasks/api/browser/create-task-modal/use-workspace-config';
 import { useTaskSettings } from '@core/features/tasks/api/browser/hooks/useTaskSettings';
 import { taskHostActionAvailability } from '@core/features/tasks/api/browser/task-state/task-selectors';
-import { ConversationField } from '@core/features/tasks/contributions/browser/task-config/conversation-field';
 import { useInitialConversationState } from '@core/features/tasks/contributions/browser/task-config/initial-conversation-section';
 import { TaskStateProvider } from '@core/features/tasks/contributions/browser/task-config/task-state-context';
 import { WorkspaceSettingsSection } from '@core/features/tasks/contributions/browser/task-config/workspace-settings-section';
@@ -176,7 +175,6 @@ export const CreateTaskModal = observer(function CreateTaskModal({
           >
             <div className="flex flex-col gap-4">
               <WorkspaceSettingsSection />
-              <ConversationField />
             </div>
           </TaskStateProvider>
         </div>
