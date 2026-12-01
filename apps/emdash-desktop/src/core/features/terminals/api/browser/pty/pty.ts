@@ -56,7 +56,9 @@ export interface SessionTheme {
 }
 
 export type FrontendPtyConnector = {
-  connect(terminal: Pick<Terminal, 'reset' | 'write' | 'onTitleChange'>): Promise<() => void> | (() => void);
+  connect(
+    terminal: Pick<Terminal, 'reset' | 'write' | 'onTitleChange'>
+  ): Promise<() => void> | (() => void);
   sendInput?(data: string): void;
   resize?(cols: number, rows: number): void;
   /** Input the view discarded before sending it (e.g. keys typed into a read-only pane). */

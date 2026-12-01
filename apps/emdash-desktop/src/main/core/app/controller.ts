@@ -78,7 +78,7 @@ export const appOperations = {
     };
   },
   clipboardWriteFiles: async (paths: string[]) => {
-    appService.clipboardWriteFiles(paths);
+    await appService.clipboardWriteFiles(paths);
     return { success: true };
   },
   clipboardReadFiles: async () => appService.clipboardReadFiles(),

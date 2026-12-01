@@ -20,7 +20,13 @@ const UNCLAIMED_START_TTL_MS = 60_000;
 
 /** Makes NativeWatch's preflight `fs.stat` settle within microtasks, so queue checks are exact. */
 function immediateStat() {
-  return vi.spyOn(fsPromises, 'stat').mockResolvedValue({} as Stats);
+  // A native start also probes the root for nested repositories; answer that immediately too.
+  const spies = [
+    vi.spyOn(fsPromises, 'stat').mockResolvedValue({} as Stats),
+    vi.spyOn(fsPromises, 'access').mockRejectedValue(new Error('ENOENT')),
+    vi.spyOn(fsPromises, 'readdir').mockResolvedValue([]),
+  ];
+  return { mockRestore: () => spies.forEach((spy) => spy.mockRestore()) };
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -822,6 +828,8 @@ describe('createWatchService', () => {
     const service = createWatchService({
       backend: nativeWatchBackend({ subscribe }),
     });
+    // Real filesystem probes could let the second root reach the start queue first.
+    const statNow = immediateStat();
 
     try {
       const first = service.watch(firstRoot, () => {});
@@ -841,6 +849,7 @@ describe('createWatchService', () => {
       await first.release();
       expect(firstUnsubscribe).toHaveBeenCalledOnce();
     } finally {
+      statNow.mockRestore();
       await service.dispose();
     }
   });

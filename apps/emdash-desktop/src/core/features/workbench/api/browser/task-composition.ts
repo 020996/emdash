@@ -64,6 +64,7 @@ import {
 import { getMementoClient } from '@core/primitives/mementos/browser';
 import { getNavigation } from '@core/primitives/navigation/browser/navigation-selectors';
 import { focusTracker } from '@core/primitives/telemetry/browser/focus-tracker';
+import type { PersistedTabDescriptor } from '@core/primitives/workbench-shell/browser/tabs/persistence';
 
 export type RendererKind =
   | 'monaco'
@@ -300,10 +301,12 @@ export class TaskComposition {
     // hydrate() also awaits the memento's own ready internally, so restore
     // can never silently skip on slow hydration.
     await this.space.ready;
-    await this.paneLayout.hydrate();
+    // Idle agent tabs are not restored, so opening a task does not start their agents; the empty
+    // pane lists them to resume. A brand-new task (no stored layout) still opens its first one.
+    const hadLayout = await this.paneLayout.hydrate((tab) => this.keepRestoredTab(tab));
     this._paneHydrated = true;
 
-    if (this.paneLayout.focusedPane.tabOrder.length !== 0) return;
+    if (hadLayout || this.paneLayout.focusedPane.tabOrder.length !== 0) return;
     runInAction(() => {
       for (const [id, store] of this._conversations.conversations) {
         if (!store.isInitialConversation) continue;
@@ -315,6 +318,15 @@ export class TaskComposition {
         return;
       }
     });
+  }
+
+  private keepRestoredTab(tab: PersistedTabDescriptor): boolean {
+    if (tab.kind !== 'conversation' && tab.kind !== 'acp-chat') return true;
+    const status =
+      typeof tab.conversationId === 'string'
+        ? this._conversations.conversations.get(tab.conversationId)?.status
+        : undefined;
+    return status === 'working' || status === 'awaiting-input';
   }
 
   activate(): void {

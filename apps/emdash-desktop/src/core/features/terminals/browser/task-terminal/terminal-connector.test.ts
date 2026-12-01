@@ -125,10 +125,10 @@ describe('createTerminalsConnector ReplicaLog binding ownership', () => {
   it('disposes only its own ReplicaLog binding when two connect() calls overlap', async () => {
     const { store, connector } = await getConnector();
     const fakeTerminal = {
-        reset: vi.fn(),
-        write: vi.fn(),
-        onTitleChange: vi.fn(() => ({ dispose: vi.fn() })),
-      } as never;
+      reset: vi.fn(),
+      write: vi.fn(),
+      onTitleChange: vi.fn(() => ({ dispose: vi.fn() })),
+    } as never;
 
     const firstPromise = connector.connect(fakeTerminal);
     await vi.waitFor(() => expect(createdBindings).toHaveLength(1));
@@ -156,10 +156,10 @@ describe('createTerminalsConnector ReplicaLog binding ownership', () => {
   it('disposes the ReplicaLog binding if ready rejects', async () => {
     const { store, connector } = await getConnector();
     const fakeTerminal = {
-        reset: vi.fn(),
-        write: vi.fn(),
-        onTitleChange: vi.fn(() => ({ dispose: vi.fn() })),
-      } as never;
+      reset: vi.fn(),
+      write: vi.fn(),
+      onTitleChange: vi.fn(() => ({ dispose: vi.fn() })),
+    } as never;
 
     const pending = connector.connect(fakeTerminal);
     await vi.waitFor(() => expect(createdBindings).toHaveLength(1));
@@ -178,7 +178,12 @@ describe('createTerminalsConnector ReplicaLog binding ownership', () => {
     },
     {
       name: 'TUI agents connector',
-      make: () => createTuiAgentsConnector('conv-1', () => 1, () => {}),
+      make: () =>
+        createTuiAgentsConnector(
+          'conv-1',
+          () => 1,
+          () => {}
+        ),
     },
   ])(
     'isolates overlapping connect() bindings and disposes on ready rejection for $name',

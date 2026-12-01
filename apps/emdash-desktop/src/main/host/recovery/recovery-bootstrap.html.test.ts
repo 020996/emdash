@@ -67,11 +67,11 @@ function renderRecoveryPage(state: RecoveryState): Document {
 }
 
 describe('recovery page actions', () => {
-  it('leads with trying again and keeps checking for updates as a secondary action', () => {
+  it('leads with trying again', () => {
     const doc = renderRecoveryPage(base);
 
     const buttons = [...doc.querySelectorAll('.actions button')].map((b) => b.textContent);
-    expect(buttons).toEqual(['Try again', 'Check for updates', 'Open logs', 'Quit']);
+    expect(buttons).toEqual(['Try again', 'Open logs', 'Quit']);
     expect(doc.querySelector('button.primary')?.textContent).toBe('Try again');
     expect(doc.querySelector<HTMLElement>('#timeout-note')?.hidden).toBe(true);
   });

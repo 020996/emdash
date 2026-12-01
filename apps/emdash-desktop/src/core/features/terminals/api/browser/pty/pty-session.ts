@@ -4,7 +4,6 @@ import {
   FrontendPty,
   type FrontendPtyConnector,
 } from '@core/features/terminals/api/browser/pty/pty';
-import { log } from '@core/primitives/logging/browser/logger';
 
 export type PtySessionStatus = 'disconnected' | 'connecting' | 'ready';
 

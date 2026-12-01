@@ -52,6 +52,11 @@
         color: CanvasText;
         cursor: pointer;
       }
+      button.primary {
+        background: #2563eb;
+        border-color: #2563eb;
+        color: white;
+      }
       details {
         margin-top: 8px;
         font-size: 12px;
@@ -82,7 +87,7 @@
         The last start took too long, which can happen when the computer is busy or slow.
       </p>
       <div class="actions">
-        <button onclick="navigate('restart')">Try again</button>
+        <button class="primary" onclick="navigate('restart')">Try again</button>
         <button onclick="navigate('open-logs')">Open logs</button>
         <button onclick="navigate('quit')">Quit</button>
       </div>

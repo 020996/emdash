@@ -7,7 +7,6 @@ import { createPackage, extractAll, extractFile, statFile } from '@electron/asar
 import { Arch, Platform, build as packageApp, type Configuration } from 'electron-builder';
 import { build } from 'electron-vite';
 import { expect, it } from 'vitest';
-import canaryConfig from '../../../electron-builder.canary.config.ts';
 import stableConfig from '../../../electron-builder.config.ts';
 import packageJson from '../../../package.json';
 import { createReleaseBuildConfig } from './build-config.ts';
@@ -73,13 +72,9 @@ it('emits the real ssh2 entry without bundling its directory-relative runtime', 
 // Opt in locally; the release build runs the verifier on the complete finished app.
 const packagingCases = [
   ['stable', stableConfig, Platform.current()],
-  ['canary', canaryConfig, Platform.current()],
   ...(process.platform === 'win32'
     ? []
-    : [
-        ['stable Windows', stableConfig, Platform.WINDOWS] as const,
-        ['canary Windows', canaryConfig, Platform.WINDOWS] as const,
-      ]),
+    : [['stable Windows', stableConfig, Platform.WINDOWS] as const]),
 ] as const;
 
 it.runIf(process.env.EMDASH_TEST_PACKAGED_SSH === '1').each(packagingCases)(

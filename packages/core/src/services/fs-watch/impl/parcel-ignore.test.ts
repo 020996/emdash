@@ -149,11 +149,12 @@ function randomPaths(next: () => number, count: number): string[] {
 }
 
 describe('parcelIgnore', () => {
-  it('rewrites the workspace profile into a path and two segment-walking extglobs', () => {
+  it('rewrites the workspace profile into paths and two segment-walking extglobs', () => {
     expect(parcelIgnore(PROFILES.workspace)).toEqual([
       '.git',
+      'build',
       '*(*/)@(.watchman-cookie-*)',
-      '*(*/)@(.git/objects|.git/subtree-cache|node_modules|.hg/store)*(/*)',
+      '*(*/)@(.git/objects|.git/subtree-cache|node_modules|.hg/store|.dart_tool|ios/Pods|.gradle)*(/*)',
     ]);
   });
 

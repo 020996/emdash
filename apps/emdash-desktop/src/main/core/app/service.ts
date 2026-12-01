@@ -8,7 +8,7 @@ import type { FsError } from '@emdash/core/runtimes/files/api';
 import { err, ok, type Result } from '@emdash/shared';
 import type { Disposable } from '@emdash/shared/concurrency';
 import { eq } from 'drizzle-orm';
-import { app, clipboard, dialog, Menu, shell } from 'electron';
+import { app, clipboard, ClipboardItem, dialog, Menu, shell } from 'electron';
 import { nativePathFromHost, resolveRelativePath } from '@core/primitives/desktop-runtime/api';
 import {
   getAppById,
@@ -40,6 +40,8 @@ import {
 
 const FONT_CACHE_TTL_MS = 5 * 60 * 1_000;
 const MAX_AUDIO_FILE_BYTES = 20 * 1024 * 1024;
+/** Raw macOS pasteboard type Finder uses for copied files. */
+const FINDER_FILES_FORMAT = 'electron application/osclipboard;format="NSFilenamesPboardType"';
 
 const AUDIO_MIME_TYPES: Record<string, string> = {
   '.aac': 'audio/aac',
@@ -226,19 +228,24 @@ class AppService implements Disposable {
   }
 
   /** macOS file clipboard (what Finder copies and pastes). */
-  clipboardWriteFiles(paths: string[]): void {
+  async clipboardWriteFiles(paths: string[]): Promise<void> {
     if (process.platform !== 'darwin') return;
     const escape = (value: string) =>
       value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const plist = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array>${paths
       .map((path) => `<string>${escape(path)}</string>`)
       .join('')}</array></plist>`;
-    clipboard.writeBuffer('NSFilenamesPboardType', Buffer.from(plist));
+    await clipboard.write([new ClipboardItem({ [FINDER_FILES_FORMAT]: new Blob([plist]) })]);
   }
 
-  clipboardReadFiles(): string[] {
+  async clipboardReadFiles(): Promise<string[]> {
     if (process.platform !== 'darwin') return [];
-    const plist = clipboard.read('NSFilenamesPboardType');
+    const item = (await clipboard.read()).find((entry) =>
+      entry.types.includes(FINDER_FILES_FORMAT)
+    );
+    if (!item) return [];
+    const blob = await item.getType(FINDER_FILES_FORMAT);
+    const plist = await blob.text();
     return [...plist.matchAll(/<string>([^<]*)<\/string>/g)].map(([, path]) =>
       path.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
     );

@@ -1,7 +1,12 @@
-import { FileSearch, MessageSquare } from 'lucide-react';
+import { RelativeTime } from '@emdash/ui/react/primitives';
+import { MessageSquare } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
+import { AgentIcon } from '@core/features/agents/contributions/browser/agent-icon';
+import { conversationTabKind } from '@core/features/conversations/api/browser/conversation-tab-kind';
+import { formatConversationTitleForDisplay } from '@core/features/conversations/api/browser/conversation-title-utils';
 import { useTaskViewContext } from '@core/features/tasks/contributions/browser/task-view-context';
-import { useWorkspaceId } from '@core/features/workbench/api/browser/task-composition-context';
+import { useConversations } from '@core/features/workbench/api/browser/task-composition-context';
 import { useOpenModal } from '@core/manifests/browser/modal-api';
 import { EmdashLogo } from '@core/primitives/app-identity/browser/emdash-logo';
 import { BoundShortcut } from '@core/primitives/keybindings/browser/shortcut';
@@ -9,12 +14,21 @@ import { useArrowKeyNavigation } from '@core/primitives/react-hooks/browser/use-
 import { cn } from '@core/primitives/styling/browser/cn';
 import { usePaneContext } from '@core/primitives/workbench-shell/browser/tabs/pane-context';
 
-export function PaneEmptyState() {
+/** An empty pane offers a new conversation and the task's earlier ones, newest first. */
+export const PaneEmptyState = observer(function PaneEmptyState() {
   const { projectId, taskId } = useTaskViewContext();
-  const workspaceId = useWorkspaceId();
+  const conversations = useConversations();
   const { pane } = usePaneContext();
   const openCreateConversationModal = useOpenModal('createConversationModal');
-  const openCommandPalette = useOpenModal('commandPaletteModal');
+
+  const history = Array.from(conversations.conversations.values(), (conversation) => ({
+    conversation,
+    at: conversation.data.lastInteractedAt
+      ? new Date(conversation.data.lastInteractedAt).getTime()
+      : 0,
+  }))
+    .sort((left, right) => right.at - left.at)
+    .map(({ conversation }) => conversation);
 
   const actions = [
     () => {
@@ -29,9 +43,13 @@ export function PaneEmptyState() {
         }
       })();
     },
-    () => {
-      void openCommandPalette({ projectId, taskId, workspaceId });
-    },
+    ...history.map(
+      (conversation) => () =>
+        pane.open(conversationTabKind(conversation.data.type), {
+          conversationId: conversation.data.id,
+          preview: false,
+        })
+    ),
   ];
 
   const { selectedIndex, setSelectedIndex } = useArrowKeyNavigation(actions.length, (index) =>
@@ -41,39 +59,53 @@ export function PaneEmptyState() {
   return (
     <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-3">
       <EmdashLogo height={32} className="text-background-2" />
-      <div className="mx-auto mt-10 flex w-full max-w-xs flex-col gap-0.5">
+      <div className="mx-auto mt-10 flex max-h-[50vh] w-full max-w-sm flex-col gap-0.5 overflow-y-auto">
         <PaneEmptyStateAction
           isSelected={selectedIndex === 0}
           onMouseEnter={() => setSelectedIndex(0)}
           onClick={actions[0]}
           icon={<MessageSquare className="size-3.5" />}
           label="New conversation"
-          commandId="task.newConversation"
+          trailing={<BoundShortcut command="task.newConversation" variant="keycaps" />}
         />
-        <PaneEmptyStateAction
-          isSelected={selectedIndex === 1}
-          onMouseEnter={() => setSelectedIndex(1)}
-          onClick={actions[1]}
-          icon={<FileSearch className="size-3.5" />}
-          label="Open file"
-          commandId="app.commandPalette"
-        />
+        {history.map((conversation, i) => (
+          <PaneEmptyStateAction
+            key={conversation.data.id}
+            isSelected={selectedIndex === i + 1}
+            onMouseEnter={() => setSelectedIndex(i + 1)}
+            onClick={actions[i + 1]}
+            icon={<AgentIcon id={conversation.data.providerId} size={14} className="size-3.5" />}
+            label={formatConversationTitleForDisplay(
+              conversation.data.providerId,
+              conversation.data.title
+            )}
+            trailing={
+              conversation.data.lastInteractedAt ? (
+                <RelativeTime
+                  value={conversation.data.lastInteractedAt}
+                  className="text-xs text-foreground-passive"
+                  compact
+                />
+              ) : null
+            }
+          />
+        ))}
       </div>
     </div>
   );
-}
+});
 
 function PaneEmptyStateAction({
   icon,
   label,
-  commandId,
+  trailing,
   isSelected,
   onClick,
   onMouseEnter,
 }: {
   icon: ReactNode;
   label: string;
-  commandId: string;
+  trailing: ReactNode;
   isSelected?: boolean;
   onClick: () => void;
   onMouseEnter: () => void;
@@ -88,11 +120,11 @@ function PaneEmptyStateAction({
         isSelected && 'bg-background-1 text-foreground'
       )}
     >
-      <div className="flex items-center gap-2 text-sm">
-        {icon}
-        {label}
+      <div className="flex min-w-0 items-center gap-2 text-sm">
+        <span className="shrink-0">{icon}</span>
+        <span className="truncate">{label}</span>
       </div>
-      <BoundShortcut command={commandId} variant="keycaps" />
+      <span className="shrink-0">{trailing}</span>
     </button>
   );
 }

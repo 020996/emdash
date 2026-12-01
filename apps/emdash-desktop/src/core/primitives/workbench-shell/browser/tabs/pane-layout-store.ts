@@ -9,7 +9,11 @@ import type {
   TabRegistry,
 } from './core/tab-provider-registry';
 import { parsePaneDropTargetId, type SplitSide } from './pane-drop-target';
-import type { PaneLayoutSnapshotMemento, TabGroupsSnapshot } from './persistence';
+import type {
+  PaneLayoutSnapshotMemento,
+  PersistedTabDescriptor,
+  TabGroupsSnapshot,
+} from './persistence';
 
 const MAX_PANE_COUNT = 8;
 
@@ -385,15 +389,28 @@ export class PaneLayoutStore<R extends TabRegistry = TabRegistry> {
    * stored layout was applied. Awaiting the memento's `ready` makes restore
    * ordering a store guarantee: a hydrate() racing a slow memento hydration
    * waits for the stored value instead of silently skipping the restore.
+   *
+   * `keepTab` drops stored tabs before any of them initializes; groups it empties are dropped,
+   * and when none remain the fresh empty pane stays. A stored layout still resolves true.
    */
-  async hydrate(): Promise<boolean> {
+  async hydrate(keepTab?: (tab: PersistedTabDescriptor) => boolean): Promise<boolean> {
     const memento = this._snapshotMemento;
     if (!memento) return false;
     await memento.ready;
     if (!memento.hasStoredValue) return false;
     const snapshot = memento.read();
     if (snapshot.groups.length === 0) return false;
-    this.restoreSnapshot(snapshot);
+    if (!keepTab) {
+      this.restoreSnapshot(snapshot);
+      return true;
+    }
+    const groups = snapshot.groups
+      .map((group) => ({
+        ...group,
+        tabManager: { ...group.tabManager, tabs: group.tabManager.tabs.filter(keepTab) },
+      }))
+      .filter((group) => group.tabManager.tabs.length > 0);
+    if (groups.length > 0) this.restoreSnapshot({ ...snapshot, groups });
     return true;
   }
 
