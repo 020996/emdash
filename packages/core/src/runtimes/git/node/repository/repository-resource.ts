@@ -97,17 +97,20 @@ export class RepositoryResource {
     const result = await this.execute(() =>
       this.commands.addRemote(context.input.name, context.input.url)
     );
-    if (result.success) {
-      this.invalidate('remotes');
-      this.invalidate('refs');
-    }
+    if (result.success) await this.observeRemotesChanged(context);
+    return result;
+  }
+
+  async removeRemote(context: RepositoryMutationContext<'removeRemote'>) {
+    const result = await this.execute(() => this.commands.removeRemote(context.input.name));
+    if (result.success) await this.observeRemotesChanged(context);
     return result;
   }
 
   async fetch(
     remote: string | undefined,
     context: GitOperationContext,
-    options: { refspec?: string; force?: boolean } = {}
+    options: { refspec?: string; force?: boolean; noTags?: boolean } = {}
   ) {
     this.assertActive();
     // Outside the lane: fetch only writes objects and remote refs, so status/stage/commit
@@ -178,6 +181,17 @@ export class RepositoryResource {
     await this.lastFetch;
     await this.statesScope.dispose();
     this.checkouts.clear();
+  }
+
+  /** Resolves once the remote list read after the mutation has been published. */
+  private async observeRemotesChanged(
+    context: RepositoryMutationContext<'addRemote' | 'removeRemote'>
+  ): Promise<void> {
+    this.invalidate('refs');
+    await context.observed(
+      'remotes',
+      this.states.remotes.refresh({ mutationIds: [context.mutationId] })
+    );
   }
 
   private refsChanged(): void {

@@ -4,7 +4,6 @@ import type { TuiSessionList } from '@emdash/core/runtimes/tui-agents/api';
 import { createScope, type Disposable } from '@emdash/shared/concurrency';
 import { ReplicaLog } from '@emdash/wire/live';
 import { observe, remote } from '@emdash/wire/state';
-import type { Terminal } from '@xterm/xterm';
 import { action, computed, makeObservable, observable, reaction, runInAction } from 'mobx';
 import { conversationsContract } from '@core/features/conversations/api';
 // TODO(conversations-extraction): Inject file-link handlers instead of importing task editor plumbing.
@@ -14,6 +13,7 @@ import {
   type LiveRuntimeObservation,
 } from '@core/features/projects/api/browser/live-runtime-observation';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
+import { DroppedInputLog } from '@core/features/terminals/api/browser/pty/dropped-input-log';
 import type { FrontendPtyConnector } from '@core/features/terminals/api/browser/pty/pty';
 import { PtySession } from '@core/features/terminals/api/browser/pty/pty-session';
 import { createXtermLogSink } from '@core/features/terminals/api/browser/pty/xterm-log-sink';
@@ -607,37 +607,53 @@ function createNoopConnector(): FrontendPtyConnector {
   };
 }
 
-function createTuiAgentsConnector(
+export function createTuiAgentsConnector(
   conversationId: string,
   generation: () => number | undefined,
   onTitle: (title: string) => void
 ): FrontendPtyConnector {
-  let logBinding: ReplicaLog | null = null;
   let clientPromise: ReturnType<typeof getConversationsClient> | null = null;
+  const dropped = new DroppedInputLog(
+    'ConversationManagerStore: dropped TUI input while the host was unavailable',
+    { conversationId }
+  );
   const client = () => {
     clientPromise ??= getConversationsClient();
     return clientPromise;
   };
   return {
-    async connect(terminal: Terminal) {
+    async connect(terminal) {
       const runtime = await client();
       const titleListener = terminal.onTitleChange(onTitle);
-      logBinding = new ReplicaLog(runtime.tui.output.handle({ conversationId }), {
+      const binding = new ReplicaLog(runtime.tui.output.handle({ conversationId }), {
         store: createXtermLogSink(terminal),
       });
-      await logBinding.ready;
+      try {
+        await binding.ready;
+      } catch (error) {
+        titleListener.dispose();
+        void binding.dispose();
+        throw error;
+      }
       return () => {
         titleListener.dispose();
-        void logBinding?.dispose();
-        logBinding = null;
+        dropped.flush();
+        void binding.dispose();
       };
     },
     sendInput(data: string) {
       const sentGeneration = generation();
-      if (sentGeneration === undefined) return;
+      if (sentGeneration === undefined) {
+        dropped.dropped(data);
+        return;
+      }
+      dropped.flush();
       void client()
         .then(async (runtime) => {
-          if (generation() !== sentGeneration) return;
+          if (generation() !== sentGeneration) {
+            dropped.dropped(data);
+            return;
+          }
           const result = await runtime.tui.sendInput({ conversationId, data });
           if (!result.success) {
             log.warn('ConversationManagerStore: TUI input failed', {

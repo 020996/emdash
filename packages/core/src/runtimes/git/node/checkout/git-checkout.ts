@@ -38,26 +38,33 @@ import {
   getLog as readLog,
 } from '#runtimes/git/node/checkout/ops/log';
 import { computeStatusState } from '#runtimes/git/node/checkout/ops/status';
+import {
+  UntrackedStatsCache,
+  type UntrackedStatsOptions,
+} from '#runtimes/git/node/checkout/ops/untracked-stats';
 import { pushFailed } from '#runtimes/git/node/exec/errors';
 import type { GitOperationContext } from '#runtimes/git/node/exec/operation-context';
 import { execGitWithProgress } from '#runtimes/git/node/exec/transfer-progress';
 import type { BoundExec } from '#services/exec/api';
-import { checkoutFailures, InvalidCheckoutPathError } from './errors';
+import { assertSafeRevision, checkoutFailures, InvalidCheckoutPathError } from './errors';
 
 const MAX_IGNORE_CHECK_PATHS = 200;
 
 type GitCheckoutOptions = {
   identity: CheckoutIdentity;
   exec: BoundExec;
+  untrackedStats?: UntrackedStatsOptions;
 };
 
 export class GitCheckout {
   readonly identity: CheckoutIdentity;
   private readonly exec: BoundExec;
+  private readonly untrackedStats: UntrackedStatsCache;
 
   constructor(options: GitCheckoutOptions) {
     this.identity = options.identity;
     this.exec = options.exec;
+    this.untrackedStats = new UntrackedStatsCache(options.untrackedStats);
   }
 
   get checkoutRoot(): string {
@@ -82,7 +89,10 @@ export class GitCheckout {
   }
 
   getStatus(): Promise<CheckoutStatusState> {
-    return computeStatusState(this.exec, this.gitDir);
+    return computeStatusState(this.exec, this.gitDir, {
+      checkoutRoot: this.checkoutRoot,
+      stats: this.untrackedStats,
+    });
   }
 
   getHead(): Promise<CheckoutHeadState> {
@@ -213,6 +223,7 @@ export class GitCheckout {
     options: PushOptions = {},
     context: GitOperationContext = {}
   ): Promise<Result<{ output: string }, PushError>> {
+    if (options.remote) assertSafeRevision(options.remote);
     try {
       const args = ['push', '--progress'];
       if (options.force) args.push('--force-with-lease');
@@ -250,6 +261,7 @@ export class GitCheckout {
     remote: string,
     context: GitOperationContext = {}
   ): Promise<Result<{ output: string }, PushError>> {
+    assertSafeRevision(remote);
     try {
       const { stdout } = await this.exec.exec(['symbolic-ref', 'HEAD']);
       const branchRef = localBranchRefSchema.parse(stdout.trim());
@@ -351,12 +363,22 @@ export class GitCheckout {
   }
 
   private async getConflictedPaths(): Promise<PortableRelativePath[] | undefined> {
-    const { stdout } = await this.exec.exec(['diff', '--name-only', '--diff-filter=U']);
-    const paths = stdout
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((filePath) => this.toRelativePath(filePath));
+    let stdout: string;
+    try {
+      ({ stdout } = await this.exec.exec(['diff', '--name-only', '-z', '--diff-filter=U']));
+    } catch {
+      return undefined;
+    }
+    if (!stdout || !stdout.endsWith('\0')) return undefined;
+    const paths: PortableRelativePath[] = [];
+    for (const filePath of stdout.slice(0, -1).split('\0')) {
+      if (!filePath) continue;
+      try {
+        paths.push(this.toRelativePath(filePath));
+      } catch {
+        // Advisory conflict list: skip unparseable entries rather than masking the pull error.
+      }
+    }
     return paths.length > 0 ? paths : undefined;
   }
 

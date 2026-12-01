@@ -9,7 +9,7 @@ import {
 } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
 import { connectStdioAcp } from '../../helpers/acp-stdio';
 import { resolveAdapterAsset } from '../../helpers/adapter-assets';
-import { enrichClaudeUpdate } from './acp-transform';
+import { enrichClaudeUpdate, forgetAgentTitles } from './acp-transform';
 import { claudeAdapter } from './adapter';
 import { claudeAuthStatus } from './auth';
 import { buildClaudeHookConfig } from './hooks';
@@ -159,6 +159,11 @@ export const provider = registerPluginBehavior(plugin, {
       return connectStdioAcp(io, toClient);
     },
     enrich: enrichClaudeUpdate,
+    forgetSession: forgetAgentTitles,
+    // claude-agent-acp starts a session without a configured `defaultMode` in `auto`, where
+    // Claude acts without asking. Emdash starts those new chats in Manual (`default`)
+    // instead; a mode picked in Emdash or set in Claude's settings is kept.
+    newSessionDefaults: [{ id: 'mode', from: 'auto', to: 'default' }],
   },
   auth: {
     checkStatus: claudeAuthStatus,

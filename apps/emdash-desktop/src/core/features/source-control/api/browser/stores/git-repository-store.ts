@@ -3,7 +3,6 @@ import {
   localBranchRefSchema,
   remoteBranchRefSchema,
   toBranchRef,
-  type FetchPrForReviewOptions,
   type GitBranchRef,
   type GitRefsState,
   type GitRemote,
@@ -11,11 +10,12 @@ import {
   type LocalBranch,
   type RemoteBranch,
 } from '@emdash/core/runtimes/git/api';
-import { err } from '@emdash/shared';
+import { err, type Result } from '@emdash/shared';
 import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { systemClock, type Clock } from '@emdash/shared/scheduling';
 import { observe, pin, remote, type RemoteModel } from '@emdash/wire/state';
 import { computed, makeObservable, observable, reaction, runInAction } from 'mobx';
+import { getProjectsWireClient } from '@core/features/projects/api/browser/client';
 import { buildRendererRepoFacts } from '@core/features/projects/api/browser/effective-settings/renderer-repo-facts';
 import type { ProjectHostAccess } from '@core/features/projects/api/browser/stores/project-context';
 import type { ProjectSettingsStore } from '@core/features/projects/api/browser/stores/project-settings-store';
@@ -39,6 +39,10 @@ import {
 import type { ProviderAccountRef } from '@core/primitives/provider-accounts/api';
 import type { ProviderRepository } from '@core/primitives/repository/api';
 import { runDesktopLiveJob } from '@core/primitives/wire/browser/run-live-job';
+import {
+  getPullRequestsRuntimeClient,
+  type PullRequestError,
+} from '@core/services/pull-requests/api';
 import { sourceControlContract } from '../..';
 
 type RepositoryModel = typeof sourceControlContract.repository.model;
@@ -210,6 +214,20 @@ export class GitRepositoryStore {
     })();
   }
 
+  /**
+   * Refreshes main-process PR registration for this project, reloads provider
+   * routing, and forces a PR sync when a routable repository URL is available.
+   */
+  async refreshPullRequests(): Promise<Result<void, PullRequestError> | null> {
+    const projectsClient = await getProjectsWireClient();
+    await projectsClient.refreshPullRequestsRegistration({ projectId: this.projectId });
+    await this.providerRepositoryInfo.load();
+    const repositoryUrl = this.pullRequestRepositoryUrl;
+    if (!repositoryUrl) return null;
+    const prClient = await getPullRequestsRuntimeClient();
+    return prClient.refreshRepository({ repositoryUrl, policy: 'force' });
+  }
+
   get loading(): boolean {
     return this.model === null && this.loadError === null;
   }
@@ -377,7 +395,10 @@ export class GitRepositoryStore {
     return branch ? toBranchRef(branch) : undefined;
   }
 
-  async fetchRemote(credentialAccount?: ProviderAccountRef) {
+  async fetchRemote(
+    credentialAccount?: ProviderAccountRef,
+    options: { refspec?: string; force?: boolean; noTags?: boolean } = {}
+  ) {
     const baseRemote = this.baseRemote;
     if (baseRemote === null) {
       return err({ type: 'no_remote' as const, message: 'This repository has no git remotes.' });
@@ -387,23 +408,32 @@ export class GitRepositoryStore {
       ...repositorySelector(this.projectId),
       remote: baseRemote.name,
       credentialAccount,
+      refspec: options.refspec,
+      force: options.force,
+      noTags: options.noTags,
     });
   }
 
   async addRemote(name: string, url: string) {
     const model = await this.requireModel();
     const invocation = await model.mutations.addRemote({ name, url });
-    if (invocation.result.success) await invocation.settled;
+    if (!invocation.result.success) return invocation.result;
+    await invocation.settled;
+    // `settled: false` means the replica did not catch up within the timeout (for
+    // example while reconnecting). Read the remotes again so callers such as
+    // fetchRemote() see the remote that was just added.
+    if (invocation.result.data.settled === false) await catchUpRemotes(model);
     return invocation.result;
   }
 
-  async fetchPrForReview(options: FetchPrForReviewOptions) {
-    const client = await getSourceControlClient();
-    return runDesktopLiveJob(
-      sourceControlContract.repository.fetchPrForReview,
-      client.repository.fetchPrForReview,
-      { ...repositorySelector(this.projectId), options }
-    );
+  async removeRemote(name: string) {
+    const model = await this.requireModel();
+    const invocation = await model.mutations.removeRemote({ name });
+    if (!invocation.result.success) return invocation.result;
+    await invocation.settled;
+    // Same catch-up as addRemote: `remotes` must no longer list the removed remote.
+    if (invocation.result.data.settled === false) await catchUpRemotes(model);
+    return invocation.result;
   }
 
   /** Maps a resolved remote name back onto the live model's remote object. */
@@ -509,6 +539,19 @@ async function loadDefaultBranch(projectId: string, remote: string | null) {
     remote,
   });
   return result.success ? { success: true as const, data: result.data.branch } : result;
+}
+
+/**
+ * Rereads the remotes after a remote mutation that committed on the host. A failed
+ * reread does not undo the mutation, so it must not turn its success into a failure:
+ * the live model still delivers the new list once it reconnects.
+ */
+async function catchUpRemotes(model: RepositoryRemoteMember): Promise<void> {
+  try {
+    await model.states.remotes.refresh();
+  } catch {
+    // The mutation's result stands; see above.
+  }
 }
 
 function waitForRepositoryModel(

@@ -7,7 +7,7 @@ import type {
 import { localBranchRefSchema, remoteBranchRefSchema } from '@emdash/core/runtimes/git/api';
 import { ok } from '@emdash/shared';
 import { createManualClock, type ManualClock } from '@emdash/shared/testing';
-import { cell, expose, flushStateTurn } from '@emdash/wire/state';
+import { cell, expose, flushStateTurn, type Revision } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
 import { observable } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,20 @@ const mocks = vi.hoisted(() => ({
   getDefaultBranch: vi.fn(),
   fetchRun: vi.fn(),
   resolveProvider: vi.fn(),
+  refreshPullRequestsRegistration: vi.fn(),
+  refreshRepository: vi.fn(),
+}));
+
+vi.mock('@core/features/projects/api/browser/client', () => ({
+  getProjectsWireClient: async () => ({
+    refreshPullRequestsRegistration: mocks.refreshPullRequestsRegistration,
+  }),
+}));
+
+vi.mock('@core/services/pull-requests/api', () => ({
+  getPullRequestsRuntimeClient: async () => ({
+    refreshRepository: mocks.refreshRepository,
+  }),
 }));
 
 let refsState: ReturnType<typeof cell<GitRefsState>>;
@@ -169,6 +183,25 @@ describe('GitRepositoryStore', () => {
           projectId: 'project-1',
           remote: 'origin',
           credentialAccount: { providerId: 'github', accountId: 'selected' },
+        }),
+        expect.anything()
+      );
+      store.dispose();
+    });
+
+    it('forwards refspec and fetch options to the fetch job', async () => {
+      remotesState.set({ remotes: [origin] });
+      mocks.fetchRun.mockResolvedValue(ok({ output: '' }));
+      const store = await startStore();
+      await store.fetchRemote(undefined, {
+        refspec: '+refs/pull/7/head:refs/emdash/pr/7/head',
+        noTags: true,
+      });
+      expect(mocks.fetchRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remote: 'origin',
+          refspec: '+refs/pull/7/head:refs/emdash/pr/7/head',
+          noTags: true,
         }),
         expect.anything()
       );
@@ -320,13 +353,186 @@ describe('GitRepositoryStore', () => {
     });
     store.dispose();
   });
+
+  describe('adding a remote', () => {
+    beforeEach(() => {
+      mocks.fetchRun.mockResolvedValue(ok({ output: '' }));
+    });
+
+    it('lets fetchRemote use the new remote as soon as addRemote resolves', async () => {
+      const store = await startStore();
+      expect(store.baseRemote).toBeNull();
+
+      const added = await store.addRemote(origin.name, origin.url);
+      expect(added.success).toBe(true);
+      const fetched = await store.fetchRemote();
+
+      expect(fetched.success).toBe(true);
+      expect(mocks.fetchRun).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: 'project-1', remote: 'origin' }),
+        expect.anything()
+      );
+      store.dispose();
+    });
+
+    it('rereads the remotes when the replica did not settle on the new remote', async () => {
+      const store = await startStore();
+      const model = store['model'];
+      if (!model) throw new Error('repository model is not bound');
+      // The replica timed out waiting for the mutation's cursor (for example while
+      // reconnecting): the remote exists on the host but no update has arrived yet.
+      vi.spyOn(model.mutations, 'addRemote').mockImplementation(async () => ({
+        result: ok({ data: undefined, cursors: [], settled: false }),
+        settled: Promise.resolve(),
+      }));
+      const refreshRemotes = model.states.remotes.refresh.bind(model.states.remotes);
+      vi.spyOn(model.states.remotes, 'refresh').mockImplementation(async () => {
+        remotesState.set({ remotes: [origin] });
+        await refreshRemotes();
+      });
+
+      const added = await store.addRemote(origin.name, origin.url);
+      expect(added.success).toBe(true);
+      const fetched = await store.fetchRemote();
+
+      expect(fetched.success).toBe(true);
+      expect(mocks.fetchRun).toHaveBeenCalledWith(
+        expect.objectContaining({ remote: 'origin' }),
+        expect.anything()
+      );
+      store.dispose();
+    });
+  });
+
+  describe('when rereading the remotes fails after the mutation committed', () => {
+    it.each(['addRemote', 'removeRemote'] as const)('%s still reports success', async (name) => {
+      const store = await startStore();
+      const model = store['model'];
+      if (!model) throw new Error('repository model is not bound');
+      vi.spyOn(model.mutations, name).mockImplementation(async () => ({
+        result: ok({ data: undefined, cursors: [], settled: false }),
+        settled: Promise.resolve(),
+      }));
+      vi.spyOn(model.states.remotes, 'refresh').mockRejectedValue(new Error('disconnected'));
+
+      const result =
+        name === 'addRemote'
+          ? await store.addRemote(origin.name, origin.url)
+          : await store.removeRemote(origin.name);
+
+      expect(result.success).toBe(true);
+      expect(model.states.remotes.refresh).toHaveBeenCalledTimes(1);
+      store.dispose();
+    });
+  });
+
+  describe('removing a remote', () => {
+    it('leaves no remote behind once removeRemote resolves', async () => {
+      const store = await startStore();
+      await store.addRemote(origin.name, origin.url);
+      expect(store.remotes.map(({ name }) => name)).toEqual(['origin']);
+
+      const removed = await store.removeRemote(origin.name);
+
+      expect(removed.success).toBe(true);
+      // The changes panel offers "Add Remote" exactly when this list is empty.
+      expect(store.remotes).toEqual([]);
+      expect(store.baseRemote).toBeNull();
+      store.dispose();
+    });
+
+    it('rereads the remotes when the replica did not settle on the removal', async () => {
+      remotesState.set({ remotes: [origin] });
+      const store = await startStore();
+      const model = store['model'];
+      if (!model) throw new Error('repository model is not bound');
+      vi.spyOn(model.mutations, 'removeRemote').mockImplementation(async () => ({
+        result: ok({ data: undefined, cursors: [], settled: false }),
+        settled: Promise.resolve(),
+      }));
+      const refreshRemotes = model.states.remotes.refresh.bind(model.states.remotes);
+      vi.spyOn(model.states.remotes, 'refresh').mockImplementation(async () => {
+        remotesState.set({ remotes: [] });
+        await refreshRemotes();
+      });
+
+      const removed = await store.removeRemote(origin.name);
+
+      expect(removed.success).toBe(true);
+      expect(store.remotes).toEqual([]);
+      store.dispose();
+    });
+  });
+  it('refreshes main registration, reloads routing, and forces PR sync in refreshPullRequests', async () => {
+    const repositoryUrl = 'https://gitlab.example.com/acme/repo';
+    mocks.refreshPullRequestsRegistration.mockResolvedValueOnce(undefined);
+    mocks.resolveProvider.mockResolvedValueOnce(
+      ok({
+        provider: 'gitlab',
+        repositoryUrl,
+        host: 'gitlab.example.com',
+        owner: 'acme',
+        repo: 'repo',
+        capabilities: { pullRequests: true },
+      })
+    );
+    mocks.refreshRepository.mockResolvedValueOnce(ok());
+
+    const store = new GitRepositoryStore(
+      'project-1',
+      settingsStore(null),
+      projectHostAccess({ kind: 'ready', hostGeneration: 1 }).host
+    );
+
+    const result = await store.refreshPullRequests();
+    expect(result).toEqual(ok());
+    expect(mocks.refreshPullRequestsRegistration).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'project-1',
+    });
+    expect(mocks.resolveProvider).toHaveBeenCalledOnce();
+    expect(mocks.refreshRepository).toHaveBeenCalledExactlyOnceWith({
+      repositoryUrl,
+      policy: 'force',
+    });
+    store.dispose();
+  });
 });
 
 function createSourceControlWire() {
-  const repositoryProvider = expose(sourceControlContract.repository.model, {
-    refs: refsState,
-    remotes: remotesState,
-  });
+  const repositoryProvider = expose(
+    sourceControlContract.repository.model,
+    { refs: refsState, remotes: remotesState },
+    {
+      mutations: {
+        // Mirrors the Git runtime: the remote list is re-read after `git remote add`
+        // returns, and the mutation resolves once that list has been published.
+        addRemote: async (context) => {
+          const revision = new Promise<Revision>((resolve) => {
+            setTimeout(() =>
+              resolve(
+                remotesState.update(
+                  (previous) => ({ remotes: [...previous.remotes, context.input] }),
+                  { mutationIds: [context.mutationId] }
+                )
+              )
+            );
+          });
+          await context.observed('remotes', revision);
+          return ok(undefined);
+        },
+        removeRemote: async (context) => {
+          const revision = remotesState.update(
+            (previous) => ({
+              remotes: previous.remotes.filter(({ name }) => name !== context.input.name),
+            }),
+            { mutationIds: [context.mutationId] }
+          );
+          await context.observed('remotes', revision);
+          return ok(undefined);
+        },
+      },
+    }
+  );
   const checkoutProvider = expose(sourceControlContract.checkout.model, {
     status: cell<CheckoutStatusState>({
       kind: 'ok',
@@ -348,7 +554,6 @@ function createSourceControlWire() {
       listWorktrees: vi.fn(),
       getDefaultBranch: mocks.getDefaultBranch,
       fetch: { run: mocks.fetchRun },
-      fetchPrForReview: { run: vi.fn() },
     },
     checkout: {
       model: checkoutProvider,

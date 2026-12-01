@@ -1,4 +1,3 @@
-import { encodeResourceUri } from '@emdash/core/primitives/path/api';
 import {
   shortName,
   type CheckoutHeadState,
@@ -6,8 +5,8 @@ import {
   type CheckoutStatusState,
   type GitChange,
 } from '@emdash/core/runtimes/git/api';
-import { err, ok } from '@emdash/shared';
-import { createConcurrencyLimiter, createScope, type Scope } from '@emdash/shared/concurrency';
+import { err, isDeepEqual, ok } from '@emdash/shared';
+import { createScope, type Scope } from '@emdash/shared/concurrency';
 import { runWithTimeout, TimeoutError } from '@emdash/shared/scheduling';
 import {
   cell,
@@ -22,15 +21,12 @@ import {
   type RemoteModel,
 } from '@emdash/wire/state';
 import { computed, makeObservable, observable, runInAction } from 'mobx';
-import { getFilesClient } from '@core/features/files/api/browser/client';
 import {
   checkoutSelector,
   getSourceControlClient,
   gitFilePath,
 } from '@core/features/source-control/api/browser/client';
 import { getGitRepositoryStore } from '@core/features/source-control/api/browser/stores/source-control-selectors';
-import { resolveWorkspacePath } from '@core/features/workspaces/api/browser/workspace-path';
-import { hostFileRefFromNativePath } from '@core/primitives/desktop-runtime/api';
 import type { ProviderAccountRef } from '@core/primitives/provider-accounts/api';
 import { runDesktopLiveJob } from '@core/primitives/wire/browser/run-live-job';
 import { getPullRequestsRuntimeClient } from '@core/services/pull-requests/api/client';
@@ -51,8 +47,6 @@ const TOO_MANY_FILES_MSG = 'Too many files changed to display';
 // this long means the Git runtime is wedged, so surface an error the panel can
 // show (with retry) instead of leaving the store in a permanent loading state.
 const CHECKOUT_MODEL_STARTUP_TIMEOUT_MS = 30_000;
-const MAX_UNTRACKED_STAT_BYTES = 2 * 1024 * 1024;
-const UNTRACKED_STAT_CONCURRENCY = 8;
 type CheckoutModel = typeof sourceControlContract.checkout.model;
 type CheckoutRemote = RemoteModel<CheckoutModel>;
 type CheckoutRemoteMember = ReturnType<CheckoutRemote>;
@@ -74,7 +68,11 @@ export class GitCheckoutStore {
   private changesMetadata: Cell<CheckoutChangesState> | null = null;
   private changesView: OptimisticView<CheckoutChangesState> | null = null;
   private changesRequest = 0;
-  private readonly untrackedLines: UntrackedLinesCache = new Map();
+  private refreshInFlight: Promise<void> | null = null;
+  private refreshQueued: Promise<void> | null = null;
+  private queuedRefreshMetadata: Cell<CheckoutChangesState> | null = null;
+  /** Advanced by retry and dispose, so a refresh queued for an old binding never runs. */
+  private refreshEpoch = 0;
   private stagedChanges: GitChange[] = [];
   private unstagedChanges: GitChange[] = [];
   private revision = 0;
@@ -82,8 +80,7 @@ export class GitCheckoutStore {
   constructor(
     private readonly projectId: string,
     private readonly workspaceId: string,
-    readonly workspacePath: string,
-    private readonly sshConnectionId?: string
+    readonly workspacePath: string
   ) {
     makeObservable<
       GitCheckoutStore,
@@ -140,6 +137,7 @@ export class GitCheckoutStore {
 
   async retry(): Promise<void> {
     this.changesRequest += 1;
+    this.resetRefreshes();
     const scope = this.remoteScope;
     const remote = this.remote;
     runInAction(() => {
@@ -166,6 +164,7 @@ export class GitCheckoutStore {
   dispose(): void {
     this.started = false;
     this.changesRequest += 1;
+    this.resetRefreshes();
     const scope = this.remoteScope;
     const remote = this.remote;
     this.remoteScope = null;
@@ -420,7 +419,9 @@ export class GitCheckoutStore {
       }
     );
     if (result.success) {
-      await model.states.head.refresh();
+      // The push went through. A failed reread of the head does not undo it, so it must
+      // not turn the success into a failure; the live model catches up on its own.
+      await model.states.head.refresh().catch(() => undefined);
       this.refreshPullRequestsAfterPush(pushedHead);
     }
     return result;
@@ -546,9 +547,12 @@ export class GitCheckoutStore {
         () =>
           waitForCheckoutModel(model, scope, {
             setStatus: (status) => {
+              const previous = this.statusData;
               this.statusData = status;
               this.revision += 1;
-              void this.refreshDiffMetadata(changesMetadata);
+              if (statusNeedsDiffRefresh(previous, status)) {
+                void this.refreshDiffMetadata(changesMetadata);
+              }
             },
             setHead: (head) => {
               this.headData = head;
@@ -584,10 +588,49 @@ export class GitCheckoutStore {
     }
   }
 
-  private async refreshDiffMetadata(
+  /**
+   * One refresh at a time: while one runs, later requests share a single queued run that
+   * starts when it ends and reads the newest status then. A request never restarts the
+   * run in flight.
+   */
+  private refreshDiffMetadata(
     metadata: Cell<CheckoutChangesState> | null = this.changesMetadata
   ): Promise<void> {
-    if (!metadata) return;
+    if (this.refreshInFlight) {
+      this.queuedRefreshMetadata = metadata;
+      const epoch = this.refreshEpoch;
+      this.refreshQueued ??= this.refreshInFlight.then(() => {
+        if (epoch !== this.refreshEpoch) return;
+        this.refreshQueued = null;
+        const queued = this.queuedRefreshMetadata;
+        this.queuedRefreshMetadata = null;
+        return this.refreshDiffMetadata(queued);
+      });
+      return this.refreshQueued;
+    }
+    const run = this.runDiffMetadataRefresh(metadata)
+      .catch((error: unknown) => {
+        runInAction(() => {
+          this.syncError = error instanceof Error ? error.message : String(error);
+        });
+      })
+      .finally(() => {
+        if (this.refreshInFlight === run) this.refreshInFlight = null;
+      });
+    this.refreshInFlight = run;
+    return run;
+  }
+
+  /** Drops the run in flight and the queued one: a new binding starts its own. */
+  private resetRefreshes(): void {
+    this.refreshEpoch += 1;
+    this.refreshInFlight = null;
+    this.refreshQueued = null;
+    this.queuedRefreshMetadata = null;
+  }
+
+  private async runDiffMetadataRefresh(metadata: Cell<CheckoutChangesState> | null): Promise<void> {
+    if (!metadata || !this.started) return;
     const status = this.status;
     if (!status || status.kind !== 'ok') {
       metadata.set(emptyCheckoutChangesState());
@@ -612,18 +655,35 @@ export class GitCheckoutStore {
       staged: stagedResult.data.files,
       unstaged: unstagedResult.data.files,
     });
-    await addUntrackedLineCounts(
-      enriched.unstaged,
-      this.workspacePath,
-      this.sshConnectionId,
-      this.untrackedLines
-    );
     if (request !== this.changesRequest || !this.started) return;
     metadata.set(enriched);
     runInAction(() => {
       this.syncError = null;
     });
   }
+}
+
+/**
+ * Whether a status snapshot can change the diff metadata. Tracked changes always refresh:
+ * their numstat counts can move while their status entry (still "modified") stays the
+ * same. Without tracked changes on either side there is nothing to refresh: untracked
+ * entries and their counts are projected from status itself. The summary answers both in
+ * O(1); the deep comparison only runs when tracked changes have just gone away.
+ */
+export function statusNeedsDiffRefresh(
+  previous: CheckoutStatusState | null,
+  next: CheckoutStatusState
+): boolean {
+  if (!previous) return true;
+  if (hasTrackedChanges(next)) return true;
+  if (!hasTrackedChanges(previous) && previous.kind === next.kind) return false;
+  return !isDeepEqual(previous, next);
+}
+
+function hasTrackedChanges(status: CheckoutStatusState): boolean {
+  if (status.kind !== 'ok') return false;
+  const { staged, unstaged, conflicted } = status.summary;
+  return staged + unstaged + conflicted > 0;
 }
 
 async function settleMutation<
@@ -685,58 +745,4 @@ function waitForCheckoutModel(
       { scope }
     );
   });
-}
-
-/** Line counts of untracked files, keyed by path and valid while size and mtime match. */
-export type UntrackedLinesCache = Map<
-  string,
-  { size: number; mtimeMs: number; lines: number | null }
->;
-
-/**
- * git reports 0 lines for untracked files, so they are counted here. A `stat` per refresh decides
- * whether a file must be re-read; unchanged files reuse their cached count.
- */
-export async function addUntrackedLineCounts(
-  changes: GitChange[],
-  workspacePath: string,
-  sshConnectionId: string | undefined,
-  cache: UntrackedLinesCache
-): Promise<void> {
-  const untracked = changes.filter((change) => change.status === 'added' && change.additions === 0);
-  const live = new Set<string>(untracked.map((change) => change.path));
-  for (const path of cache.keys()) if (!live.has(path)) cache.delete(path);
-  if (untracked.length === 0) return;
-  const client = await getFilesClient();
-  const limiter = createConcurrencyLimiter(UNTRACKED_STAT_CONCURRENCY);
-  const signal = new AbortController().signal;
-  await Promise.all(
-    untracked.map((change) =>
-      limiter.run(signal, async () => {
-        const uri = encodeResourceUri(
-          hostFileRefFromNativePath(
-            resolveWorkspacePath(workspacePath, change.path),
-            sshConnectionId
-          )
-        );
-        const stat = await client.fs.stat({ uri });
-        if (!stat.success) return;
-        const { size, mtimeMs } = stat.data;
-        let entry = cache.get(change.path);
-        if (!entry || entry.size !== size || entry.mtimeMs !== mtimeMs) {
-          const result =
-            size > MAX_UNTRACKED_STAT_BYTES
-              ? null
-              : await client.fs.readText({ uri, options: { maxBytes: MAX_UNTRACKED_STAT_BYTES } });
-          const lines =
-            result?.success && !result.data.truncated
-              ? result.data.content.split('\n').length - 1
-              : null;
-          entry = { size, mtimeMs, lines };
-          cache.set(change.path, entry);
-        }
-        if (entry.lines !== null) change.additions = entry.lines;
-      })
-    )
-  );
 }

@@ -3,6 +3,7 @@ import {
   createChatContext,
   createChatState,
   createChatView,
+  DEFAULT_CONFIG,
   pinTopMode,
 } from '@emdash/chat-ui';
 import ReactDOM from 'react-dom/client';
@@ -19,7 +20,7 @@ import { appStoreContributions } from '@core/manifests/browser/app-scoped-stores
 import { featureViewRuntimes } from '@core/manifests/browser/browser-contributions';
 import { viewCatalog } from '@core/manifests/browser/view-catalog';
 import { mementoCatalog } from '@core/manifests/shared/memento-catalog';
-import { log } from '@core/primitives/logging/browser/logger';
+import { installRendererRootLogger, log } from '@core/primitives/logging/browser/logger';
 import { getMementosWireClient } from '@core/primitives/mementos/api/client';
 import { configureMementos, initMementos } from '@core/primitives/mementos/browser';
 import '@fontsource-variable/inter/index.css';
@@ -73,6 +74,9 @@ function bootMark(mark: string, extra?: Record<string, unknown>): void {
 }
 
 async function bootstrap() {
+  // Shared packages (Wire replicas, live models) log through the shared root logger; point it at
+  // the renderer sink before anything can create them.
+  installRendererRootLogger();
   bootMark('bootstrap-start');
   // The static splash from index.html is already painted; wire its watchdog
   // escape hatch before anything that could block.
@@ -90,6 +94,7 @@ async function bootstrap() {
     createChatContext,
     createChatState,
     createChatView,
+    DEFAULT_CONFIG,
     pinTopMode,
   });
   wireExternalLinkRequests();
