@@ -5,6 +5,8 @@ import { ConversationTabResource } from './conversation-tab-resource';
 const registryGet = vi.hoisted(() => vi.fn());
 const setTelemetryConversationScope = vi.hoisted(() => vi.fn());
 const retryHydration = vi.hoisted(() => vi.fn());
+const acquire = vi.hoisted(() => vi.fn());
+const release = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/features/conversations/api/browser/stores/conversation-registry', () => ({
   conversationRegistry: { get: registryGet },
@@ -15,7 +17,7 @@ vi.mock('@core/primitives/telemetry/browser/telemetry-scope', () => ({
 }));
 
 vi.mock('@core/features/conversations/browser/stores/conversation-session-manager', () => ({
-  getConversationSessionManager: () => ({ retryHydration }),
+  getConversationSessionManager: () => ({ retryHydration, acquire, release }),
 }));
 
 describe('ConversationTabResource activation', () => {
@@ -25,6 +27,8 @@ describe('ConversationTabResource activation', () => {
     registryGet.mockReset();
     setTelemetryConversationScope.mockReset();
     retryHydration.mockReset();
+    acquire.mockReset();
+    release.mockReset();
     isSessionActive.mockReset();
     registryGet.mockReturnValue({
       conversations: new Map([['conversation-1', {}]]),
@@ -60,6 +64,31 @@ describe('ConversationTabResource activation', () => {
 
     expect(retryHydration).not.toHaveBeenCalled();
     resource.dispose();
+  });
+
+  it('does not start the agent session until the tab is first shown', () => {
+    const resource = new ConversationTabResource(tuiStore(), 'task-1', tabHandle());
+    expect(acquire).not.toHaveBeenCalled();
+
+    resource.onActivate();
+    resource.onActivate();
+
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(acquire).toHaveBeenCalledWith('conversation-1');
+    resource.dispose();
+  });
+
+  it('releases the agent session on dispose only if the tab started it', () => {
+    const neverShown = new ConversationTabResource(tuiStore(), 'task-1', tabHandle());
+    neverShown.dispose();
+    expect(release).not.toHaveBeenCalled();
+
+    const shown = new ConversationTabResource(tuiStore(), 'task-1', tabHandle());
+    shown.onActivate();
+    shown.dispose();
+    shown.dispose();
+    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith('conversation-1');
   });
 
   it('keeps cleanup separate from acknowledgement on user close', () => {

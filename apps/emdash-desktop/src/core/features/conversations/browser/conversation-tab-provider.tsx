@@ -1,4 +1,5 @@
 import { observer } from 'mobx-react-lite';
+import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import type { TaskTabContext } from '@core/features/workbench/api/browser/tabs/task-tab-context';
 import type {
   TabEntry,
@@ -10,7 +11,6 @@ import { createTabProvider } from '@core/primitives/workbench-shell/browser/tabs
 import { ConversationTabBarItem, ConversationTabBarItemDragPreview } from './conversation-tab-item';
 import { ConversationTabResource } from './conversation-tab-resource';
 import { ConversationsPanel } from './conversations-panel';
-import { getConversationSessionManager } from './stores/conversation-session-manager';
 
 export interface ConversationState {
   conversationId: string;
@@ -50,15 +50,14 @@ export const conversationTabProvider: TabProvider<
     ctx: TabViewContext
   ): ConversationTabResource {
     const taskCtx = ctx as TaskTabContext;
-    const sessionManager = getConversationSessionManager(taskCtx.taskId);
-    const store = sessionManager.acquire(entry.state.conversationId);
+    const store = conversationRegistry
+      .get(taskCtx.taskId)
+      ?.conversations.get(entry.state.conversationId);
     if (!store) {
       // Conversation not found; return a dummy resource that will auto-close.
       const dummy: ConversationTabResource = {
         store: undefined as never,
-        dispose: () => {
-          sessionManager.release(entry.state.conversationId);
-        },
+        dispose: () => {},
         onActivate: undefined,
       } as unknown as ConversationTabResource;
       // Auto-close on next tick.
@@ -68,14 +67,8 @@ export const conversationTabProvider: TabProvider<
     return new ConversationTabResource(store, taskCtx.taskId, handle);
   },
 
-  dispose(
-    entry: TabEntry<ConversationState>,
-    _resource: ConversationTabResource,
-    ctx: TabViewContext
-  ): void {
-    const taskCtx = ctx as TaskTabContext;
-    getConversationSessionManager(taskCtx.taskId).release(entry.state.conversationId);
-  },
+  // The resource releases its PTY session in its own dispose().
+  dispose: () => {},
 
   commands: {
     rename: {

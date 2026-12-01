@@ -15,13 +15,15 @@ import type {
  *  - Auto-close when the conversation is deleted from the registry.
  *  - Telemetry scope and mark-seen in onActivate().
  *
- * The PTY session lifecycle (hydrate/dehydrate) is managed separately by
- * ConversationSessionManager (called from the tab provider's initialize/dispose).
+ * The PTY session is acquired from ConversationSessionManager the first time
+ * the tab is shown, not when it is restored, so opening a task does not start
+ * agents whose tabs stay hidden. It is released on dispose.
  */
 export class ConversationTabResource implements TabResource {
   readonly store: ConversationStore;
   private readonly _taskId: string;
   private readonly _disposers: (() => void)[];
+  private _sessionAcquired = false;
 
   constructor(store: ConversationStore, taskId: string, handle: TabHandle) {
     this.store = store;
@@ -41,6 +43,9 @@ export class ConversationTabResource implements TabResource {
 
   dispose(): void {
     for (const d of this._disposers) d();
+    if (!this._sessionAcquired) return;
+    this._sessionAcquired = false;
+    getConversationSessionManager(this._taskId).release(this.store.data.id);
   }
 
   onClose(): void {
@@ -51,6 +56,10 @@ export class ConversationTabResource implements TabResource {
     setTelemetryConversationScope(this.store.data.id);
     if (!this.store.seen) {
       this.store.markSeen();
+    }
+    if (!this._sessionAcquired) {
+      this._sessionAcquired = true;
+      getConversationSessionManager(this._taskId).acquire(this.store.data.id);
     }
     if (this.store.data.type === 'acp') return;
 
