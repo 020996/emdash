@@ -3,7 +3,7 @@ import path from 'node:path';
 import { claimOwnUpstream } from '#primitives/git/api';
 import { nativePathIdentityKey } from '#primitives/path/api';
 import type { BoundExec } from '#services/exec/api';
-import type { WorkspaceGitSetup } from '../api/schemas';
+import { isLeadingDashRef, LEADING_DASH_REF_MESSAGE, type WorkspaceGitSetup } from '../api/schemas';
 import type { RegistryGitContext } from './git-context';
 import { retryTransientLock } from './git-schedule';
 import { parseWorktreeList, type WorktreeListEntry } from './scan/observe-git';
@@ -65,6 +65,10 @@ export async function executeCreateWorktree(
   };
 
   execution.onStage('inspect');
+  // Before any git runs: covers callers that bypass the input schema.
+  if (isLeadingDashRef(execution.branch) || isLeadingDashRef(execution.baseRef)) {
+    return { status: 'failed', stage: 'inspect', message: LEADING_DASH_REF_MESSAGE };
+  }
   try {
     const safe = await validateWorktreePath({
       repoPath: execution.repositoryPath,
@@ -111,11 +115,12 @@ export async function executeCreateWorktree(
         // Same hygiene as fetch-base: no tags, no FETCH_HEAD write, no auto maintenance.
         await exec.exec([
           'fetch',
-          fetchBranch.remote,
-          `${fetchBranch.sourceRef}:refs/heads/${execution.branch}`,
           '--no-tags',
           '--no-write-fetch-head',
           '--no-auto-maintenance',
+          '--end-of-options',
+          fetchBranch.remote,
+          `${fetchBranch.sourceRef}:refs/heads/${execution.branch}`,
         ]);
         // The fetched branch belongs to this attempt: rollback deletes it on failure.
         createdBranch = true;
@@ -158,9 +163,16 @@ export async function executeCreateWorktree(
     try {
       // Concurrent adds against one repository are safe (conflict matrix); a transient
       // ref/index lock collision retries with short backoff instead of serializing.
+      // Stop option parsing so the path and ref stay positional arguments.
       if (await branchExists(exec, execution.branch)) {
         await retryTransientLock(() =>
-          exec.exec(['worktree', 'add', execution.worktreePath, execution.branch])
+          exec.exec([
+            'worktree',
+            'add',
+            '--end-of-options',
+            execution.worktreePath,
+            execution.branch,
+          ])
         );
         await claimOwnUpstream(exec, execution.branch).catch(() => undefined);
       } else if (execution.baseRef !== null) {
@@ -177,6 +189,7 @@ export async function executeCreateWorktree(
             '--no-track',
             '-b',
             execution.branch,
+            '--end-of-options',
             execution.worktreePath,
             baseRef,
           ])
@@ -262,7 +275,7 @@ async function rollback(
       await exec.exec(['worktree', 'remove', '--force', execution.worktreePath]);
     }
     if (created.createdBranch) {
-      await exec.exec(['branch', '-D', execution.branch]);
+      await exec.exec(['branch', '-D', '--', execution.branch]);
     }
   } catch {
     // Best-effort only: leftover debris is surfaced by adoption, never hidden.

@@ -54,7 +54,8 @@ export const conversationTabProvider: TabProvider<
       .get(taskCtx.taskId)
       ?.conversations.get(entry.state.conversationId);
     if (!store) {
-      // Conversation not found; return a dummy resource that will auto-close.
+      // Conversation not found; return a dummy resource that will auto-close. The provider's
+      // dispose releases the session; the engine calls the resource's dispose as well.
       const dummy: ConversationTabResource = {
         store: undefined as never,
         dispose: () => {},

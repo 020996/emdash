@@ -12,6 +12,7 @@ import {
   openRunToken,
   parseDaemonLine,
   DAEMON_EMULATORS_REQUEST_ID,
+  FLUTTER_DAEMON_TERMINAL,
   type DaemonUpdate,
   sliceBetweenMarkers,
   stripAnsi,
@@ -31,7 +32,6 @@ type LastDevice = Pick<FlutterDevice, 'id' | 'name'>;
  * Simulators only build debug mode, so this is the lighter option there. */
 export type FlutterRunMode = 'run' | 'debug';
 
-const DAEMON_TERMINAL = 'Flutter Devices';
 const DAEMON_START_REQUESTS =
   '[{"id":1,"method":"device.enable"}]\r' +
   `[{"id":${DAEMON_EMULATORS_REQUEST_ID},"method":"emulator.getEmulators"}]\r`;
@@ -185,7 +185,7 @@ export class FlutterRunner {
     await previous?.unwatchDevices();
     await when(() => this.terminals.isLoaded);
     for (const terminal of [...this.terminals.terminals.values()]) {
-      if (terminal.data.name === DAEMON_TERMINAL)
+      if (terminal.data.name === FLUTTER_DAEMON_TERMINAL)
         await this.terminals.deleteTerminal(terminal.data.id);
     }
     const id = crypto.randomUUID();
@@ -193,7 +193,7 @@ export class FlutterRunner {
       id,
       projectId: this.projectId,
       taskId: this.taskId,
-      name: DAEMON_TERMINAL,
+      name: FLUTTER_DAEMON_TERMINAL,
     });
     const key = this.terminals.runtimeKeys.get(id);
     if (!key) throw new Error('Flutter devices terminal did not start');

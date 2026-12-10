@@ -1,4 +1,5 @@
 import { action, comparer, computed, makeObservable, observable, reaction } from 'mobx';
+import { FLUTTER_DAEMON_TERMINAL } from '@core/features/tasks/api/browser/flutter/flutter-output';
 import type { TaskTerminalSelectionState } from '@core/features/tasks/contributions/mementos';
 import type {
   TerminalManagerStore,
@@ -62,7 +63,10 @@ export class TerminalTabViewStore implements TabViewProvider<TerminalStore, neve
           const resource = this._getResource();
           return {
             isLoaded: this.hydrated && (resource?.isLoaded ?? false),
-            ids: Array.from(resource?.terminals.keys() ?? []),
+            // The Flutter daemon runs in the background: never a tab, so never the active one.
+            ids: Array.from(resource?.terminals.values() ?? [])
+              .filter((terminal) => terminal.data.name !== FLUTTER_DAEMON_TERMINAL)
+              .map((terminal) => terminal.data.id),
           };
         },
         action(({ isLoaded, ids }) => {

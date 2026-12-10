@@ -1,6 +1,9 @@
 export type FlutterDevice = { id: string; name: string; platform: string; emulator: boolean };
 export type FlutterEmulator = { id: string; name: string; platform: string };
 
+/** Name of the background `flutter daemon` terminal; `TerminalTabViewStore` hides it. */
+export const FLUTTER_DAEMON_TERMINAL = 'Flutter Devices';
+
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\r/g;
 
 export function stripAnsi(text: string): string {

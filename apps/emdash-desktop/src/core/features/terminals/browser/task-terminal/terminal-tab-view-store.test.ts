@@ -1,5 +1,6 @@
 import { observable, runInAction } from 'mobx';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FLUTTER_DAEMON_TERMINAL } from '@core/features/tasks/api/browser/flutter/flutter-output';
 import type { TaskTerminalSelectionState } from '@core/features/tasks/contributions/mementos';
 import { terminalRegistry } from '@core/features/terminals/api/browser/stores/terminal-registry';
 import type {
@@ -140,6 +141,30 @@ describe('TerminalTabViewStore', () => {
 
     expect(view.tabOrder).toEqual(['terminal-2', 'terminal-1']);
     expect(view.activeTabId).toBe('terminal-2');
+
+    view.dispose();
+  });
+
+  it('never lists or selects the background Flutter daemon terminal', async () => {
+    const terminals = observable.map<string, TerminalStore>();
+    terminals.set('daemon', makeTerminal('daemon', FLUTTER_DAEMON_TERMINAL));
+    registryEntries().set('task-1', makeManager(terminals));
+
+    const view = new TerminalTabViewStore(
+      makeHandle({ tabOrder: ['daemon'], activeTabId: 'daemon' }),
+      () => terminalRegistry.get('task-1') ?? null
+    );
+
+    await hydrated();
+
+    // No tabs, so opening the drawer creates a shell instead of showing the daemon.
+    expect(view.tabs).toEqual([]);
+    expect(view.activeTabId).toBeUndefined();
+
+    runInAction(() => terminals.set('terminal-1', makeTerminal('terminal-1')));
+
+    expect(view.tabOrder).toEqual(['terminal-1']);
+    expect(view.activeTabId).toBe('terminal-1');
 
     view.dispose();
   });
