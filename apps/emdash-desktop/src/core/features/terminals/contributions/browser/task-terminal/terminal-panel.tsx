@@ -165,6 +165,8 @@ export const TerminalsPanel = observer(function TerminalsPanel() {
     setMode('terminals');
     terminalTabView.setActiveTab(id);
     taskView.setTerminalDrawerActiveItem({ kind: 'terminal', id });
+    // Clicking the tab of the terminal already showing changes nothing else that would refocus it.
+    terminalMgr.sessions.get(id)?.pty?.terminal.focus();
   };
 
   const handleShellMenuOpen = () => {

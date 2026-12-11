@@ -160,9 +160,7 @@ export const TerminalDrawerTabBar = observer(function TerminalDrawerTabBar({
                         terminalId: terminal.data.id,
                         label: terminal.data.name,
                       }}
-                      onSelect={() => {
-                        if (!isGroupActive) onSelectTerminal(terminal.data.id);
-                      }}
+                      onSelect={() => onSelectTerminal(targetId)}
                       onRename={(name) => onRenameTerminal(terminal.data.id, name)}
                       onHover={
                         onHoverTerminal ? () => onHoverTerminal(terminal.data.id) : undefined
