@@ -9,33 +9,49 @@ import type { BranchNameState } from './use-branch-name';
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('@core/features/settings/api/browser/use-app-settings-key', () => ({
-  useAppSettingsKey: () => ({
-    value: { branchPrefix: 'khanhlc', appendRandomBranchSuffix: false },
-  }),
+  useAppSettingsKey: () => ({ value: { branchPrefix: 'app', appendRandomBranchSuffix: false } }),
 }));
 vi.mock('@core/features/source-control/api/browser/stores/source-control-selectors', () => ({
   getGitRepositoryStore: () => undefined,
 }));
 
+// `durable` is null while the project settings page loads.
+const settingsMock = vi.hoisted(() => ({
+  durable: null as { gitIdentity: { stored: { branchPrefix?: string } } } | null,
+  error: undefined as string | undefined,
+  loading: false,
+}));
+vi.mock('@core/features/projects/api/browser/stores/project-selectors', () => ({
+  getProjectSettingsStore: () => ({
+    durableDomains: settingsMock.durable,
+    pageData: { error: settingsMock.error, loading: settingsMock.loading },
+  }),
+}));
+
 const { useBranchName } = await import('./use-branch-name');
 
 let latest: BranchNameState | undefined;
+let unused = false;
 
 function Probe() {
-  latest = useBranchName({ taskName: 'fix-cart' });
+  latest = useBranchName({ taskName: 'Fix login', projectId: 'project-1', unused });
   return null;
 }
 
-describe('useBranchName prefix toggle', () => {
+describe('useBranchName project prefix', () => {
   let dom: JSDOM;
   let root: Root;
 
-  beforeEach(async () => {
+  beforeEach(() => {
+    latest = undefined;
+    unused = false;
+    settingsMock.durable = null;
+    settingsMock.error = undefined;
+    settingsMock.loading = false;
     dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
     root = createRoot(dom.window.document.getElementById('root') as HTMLDivElement);
-    await act(async () => root.render(React.createElement(Probe)));
   });
 
   afterEach(() => {
@@ -44,21 +60,91 @@ describe('useBranchName prefix toggle', () => {
     dom.window.close();
   });
 
-  it('prefixes the derived branch by default and drops the prefix when toggled off', () => {
-    expect(latest?.usePrefix).toBe(true);
-    expect(latest?.branchName).toBe('khanhlc/fix-cart');
+  const render = () =>
+    act(async () => {
+      root.render(React.createElement(Probe));
+    });
 
-    act(() => latest?.setUsePrefix(false));
+  it('marks the generated name as pending while the project settings load', async () => {
+    await render();
+    expect(latest?.branchPrefixPending).toBe(true);
 
-    expect(latest?.branchName).toBe('fix-cart');
+    settingsMock.durable = { gitIdentity: { stored: { branchPrefix: 'proj' } } };
+    await render();
+    expect(latest?.branchPrefixPending).toBe(false);
+    expect(latest?.branchName.startsWith('proj/')).toBe(true);
   });
 
-  it('adds or strips the prefix on a user-edited branch name', () => {
-    act(() => latest?.setBranchName('khanhlc/hotfix'));
-    act(() => latest?.setUsePrefix(false));
+  it('does not show a name with the app prefix while the project settings load', async () => {
+    const names: string[] = [];
+    await render();
+    names.push(latest?.branchName ?? '');
+
+    settingsMock.durable = { gitIdentity: { stored: { branchPrefix: 'proj' } } };
+    await render();
+    names.push(latest?.branchName ?? '');
+
+    expect(names[0]).toBe('');
+    expect(names[1].startsWith('proj/')).toBe(true);
+    expect(names.some((name) => name.startsWith('app/'))).toBe(false);
+  });
+
+  it('does not wait for the project prefix when the caller does not use the name', async () => {
+    unused = true;
+    settingsMock.loading = true;
+    await render();
+
+    expect(latest?.branchPrefixPending).toBe(false);
+    expect(latest?.branchName.startsWith('app/')).toBe(true);
+  });
+
+  it('falls back to the app prefix when the project settings fail to load', async () => {
+    settingsMock.error = 'Failed to load project settings';
+    await render();
+    expect(latest?.branchPrefixPending).toBe(false);
+    expect(latest?.branchName.startsWith('app/')).toBe(true);
+  });
+
+  it('marks the generated name as pending while a retry runs after a failed load', async () => {
+    // The resource keeps the old error set while the retry is in flight.
+    settingsMock.error = 'Failed to load project settings';
+    settingsMock.loading = true;
+    await render();
+    expect(latest?.branchPrefixPending).toBe(true);
+
+    settingsMock.error = undefined;
+    settingsMock.loading = false;
+    settingsMock.durable = { gitIdentity: { stored: { branchPrefix: 'proj' } } };
+    await render();
+    expect(latest?.branchPrefixPending).toBe(false);
+    expect(latest?.branchName.startsWith('proj/')).toBe(true);
+  });
+
+  it('does not wait for the settings once the user types a branch name', async () => {
+    await render();
+    await act(async () => latest?.setBranchName('my-branch'));
+    expect(latest?.branchName).toBe('my-branch');
+    expect(latest?.branchPrefixPending).toBe(false);
+  });
+
+  it('prefixes the derived branch by default and drops the prefix when toggled off', async () => {
+    settingsMock.durable = { gitIdentity: { stored: {} } };
+    await render();
+    expect(latest?.usePrefix).toBe(true);
+    expect(latest?.branchName.startsWith('app/')).toBe(true);
+
+    await act(async () => latest?.setUsePrefix(false));
+    expect(latest?.branchName.startsWith('app/')).toBe(false);
+  });
+
+  it('adds or strips the prefix on a user-edited branch name', async () => {
+    settingsMock.durable = { gitIdentity: { stored: {} } };
+    await render();
+    await act(async () => latest?.setBranchName('app/hotfix'));
+    await act(async () => latest?.setUsePrefix(false));
     expect(latest?.branchName).toBe('hotfix');
 
-    act(() => latest?.setUsePrefix(true));
-    expect(latest?.branchName).toBe('khanhlc/hotfix');
+    await act(async () => latest?.setUsePrefix(true));
+    expect(latest?.branchName).toBe('app/hotfix');
   });
 });

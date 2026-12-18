@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { ChatTranscript } from '@core/features/conversations/api/browser/chat/chat-transcript';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { usePaneContext } from '@core/primitives/workbench-shell/browser/tabs/pane-context';
-import type { AcpSubagentTabResource } from './acp-subagent-tab-provider';
+import type { AcpSubagentTab } from './acp-subagent-tab-provider';
 import { ACP_SUBAGENT_TAB_KIND, openSubagentTab } from './acp-subagent-tabs';
 import { useAgentIconSrc } from './agent-icon-src';
 import { SubagentFooter } from './subagent-footer';
@@ -19,8 +19,9 @@ import { createTranscriptFileCommands } from './transcript-file-commands';
 export const AcpSubagentPanel = observer(function AcpSubagentPanel() {
   const { pane } = usePaneContext();
   const activeTab = pane.resolvedTabs.find((t) => t.isActive && t.kind === ACP_SUBAGENT_TAB_KIND);
-  const resource = activeTab ? (activeTab.resource as AcpSubagentTabResource) : null;
-  const store = resource?.store ?? null;
+  const tab = activeTab?.resource as AcpSubagentTab | undefined;
+  const resource = tab?.store ? tab : null;
+  const store = resource?.store;
   const providerId = store
     ? conversationRegistry.get(store.taskId)?.conversations.get(store.conversationId)?.data
         .providerId
@@ -51,8 +52,6 @@ export const AcpSubagentPanel = observer(function AcpSubagentPanel() {
 
   if (!store) return null;
 
-  const transcript = store.chatState.transcript.state;
-  const empty = transcript.displayTurns.length === 0 && transcript.activeTurnSnapshot === null;
   return (
     <div className="surface-paper relative h-full overflow-hidden bg-(--em-surface)">
       <ChatTranscript
@@ -69,7 +68,14 @@ export const AcpSubagentPanel = observer(function AcpSubagentPanel() {
           <SubagentFooter iconSrc={iconSrc} config={store.config} info={store.info} />,
           footerSlot
         )}
-      {empty && (store.loading || store.unavailable) && (
+      {store.historyDropped ? (
+        <p
+          role="status"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-foreground-muted"
+        >
+          This subagent’s history was dropped to save memory.
+        </p>
+      ) : store.empty && (store.loading || store.unavailable) ? (
         <div className="absolute inset-0 flex items-center justify-center text-sm text-foreground-muted">
           {store.loading ? (
             'Loading subagent…'
@@ -82,7 +88,7 @@ export const AcpSubagentPanel = observer(function AcpSubagentPanel() {
             </span>
           )}
         </div>
-      )}
+      ) : null}
     </div>
   );
 });

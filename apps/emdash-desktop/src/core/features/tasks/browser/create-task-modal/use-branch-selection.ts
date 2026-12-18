@@ -23,9 +23,21 @@ export function useBranchSelection(
   const { value: project } = useAppSettingsKey('project');
   const pushOnCreateByDefault = project?.pushOnCreate ?? false;
 
+  // Like the push choice and the branch below, the choice between creating a
+  // branch and checking one out belongs to the project it was made for: another
+  // project starts from the default, as a new form for it would.
   const [createBranchAndWorktreeOverride, setCreateBranchAndWorktreeOverride] = useState<
-    boolean | undefined
-  >(initial?.createBranchAndWorktree);
+    { projectId: string | undefined; value: boolean } | undefined
+  >(
+    initial?.createBranchAndWorktree !== undefined
+      ? { projectId: selectedProjectId, value: initial.createBranchAndWorktree }
+      : undefined
+  );
+  const createBranchAndWorktreeChoice =
+    createBranchAndWorktreeOverride !== undefined &&
+    createBranchAndWorktreeOverride.projectId === selectedProjectId
+      ? createBranchAndWorktreeOverride.value
+      : undefined;
   // The push choice is scoped to the project it was made for, like the branch
   // override below: switching projects drops it and the new project's default applies.
   const [pushBranchOverride, setPushBranchOverride] = useState<
@@ -41,9 +53,9 @@ export function useBranchSelection(
       : undefined;
   const hasPushRemote = pushRemoteAvailable === true;
   // Derived rather than stored, so the default settles once the remote list loads.
-  const pushBranch = pushBranchChoice ?? (hasPushRemote && pushOnCreateByDefault);
+  const pushBranch = pushBranchChoice ?? (pushRemoteAvailable !== false && pushOnCreateByDefault);
   const createBranchAndWorktreePreference =
-    createBranchAndWorktreeOverride ?? createBranchAndWorktreeByDefault;
+    createBranchAndWorktreeChoice ?? createBranchAndWorktreeByDefault;
   const createBranchAndWorktree = isUnborn ? false : createBranchAndWorktreePreference;
 
   // Store the user's branch override alongside the project it belongs to.
@@ -88,9 +100,9 @@ export function useBranchSelection(
   const setCreateBranchAndWorktree = useCallback(
     (value: boolean) => {
       if (isUnborn) return;
-      setCreateBranchAndWorktreeOverride(value);
+      setCreateBranchAndWorktreeOverride({ projectId: selectedProjectId, value });
     },
-    [isUnborn]
+    [isUnborn, selectedProjectId]
   );
 
   return {

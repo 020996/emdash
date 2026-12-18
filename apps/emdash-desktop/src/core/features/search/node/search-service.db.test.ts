@@ -40,6 +40,10 @@ describe('SearchService entity index updates', () => {
 
   beforeEach(async () => {
     fixture = await openFixture('empty');
+    // Search only returns entities of live projects; these are the project ids used below.
+    fixture.sqlite.exec(
+      `INSERT INTO projects (id, name) VALUES ('project-1', 'P1'), ('conversation-1', 'P2')`
+    );
     unsubscribe = [];
     const onConversation = conversationEvents.on.bind(conversationEvents);
     vi.spyOn(conversationEvents, 'on').mockImplementation((name, handler) => {
@@ -65,6 +69,13 @@ describe('SearchService entity index updates', () => {
       getSearchExclusions: async () => [],
     });
     service.initialize();
+    // Create events follow persistence. Seed after backfill so only the events populate the index.
+    fixture.sqlite.exec(`
+      INSERT INTO tasks (id, project_id, name, status)
+        VALUES ('task-1', 'project-1', 'Triage Alpha', 'in_progress');
+      INSERT INTO conversations (id, project_id, task_id, title, location)
+        VALUES ('conversation-1', 'project-1', 'task-1', 'Triage Alpha', 'local');
+    `);
   });
 
   afterEach(() => {
@@ -87,16 +98,17 @@ describe('SearchService entity index updates', () => {
   }
 
   it('lists only live conversations as recents', async () => {
+    // project-1 and task-1 are seeded by beforeEach.
     fixture.sqlite.exec(`
-      INSERT INTO projects (id, name) VALUES ('project-1', 'Project');
-      INSERT INTO tasks (id, project_id, name, status) VALUES ('task-1', 'project-1', 'Task', 'in_progress');
       INSERT INTO conversations (id, project_id, task_id, title) VALUES
         ('live', 'project-1', 'task-1', 'Live chat'),
         ('removed', 'project-1', 'task-1', 'Removed chat');
       UPDATE conversations SET untracked_at = '2026-01-01T00:00:00.000Z' WHERE id = 'removed';
     `);
 
-    expect((await search('conversation', '')).map((item) => item.id)).toEqual(['live']);
+    const ids = (await search('conversation', '')).map((item) => item.id);
+    expect(ids).toContain('live');
+    expect(ids).not.toContain('removed');
   });
 
   it('replaces conversation titles after repeated renames and removes the entity on deletion', async () => {

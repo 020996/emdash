@@ -312,7 +312,16 @@ const PtyPaneInner = forwardRef<{ focus: () => void }, Props>(
 
     const handlePaste = useCallback(
       (event: React.ClipboardEvent<HTMLDivElement>) => {
-        if (readOnly) return;
+        if (readOnly) {
+          // The pane discards this paste before any send; count it as dropped
+          // and stop the paste reaching xterm, which would count it again.
+          event.preventDefault();
+          event.stopPropagation();
+          event.nativeEvent.stopImmediatePropagation();
+          const text = event.clipboardData?.getData('text/plain') ?? '';
+          if (text) pty.reportDroppedInput(text);
+          return;
+        }
         const imagePasteState = imagePasteStateRef.current;
         const clipboardData = event.clipboardData;
         const fallbackText = clipboardData?.getData('text/plain') ?? '';
@@ -345,7 +354,7 @@ const PtyPaneInner = forwardRef<{ focus: () => void }, Props>(
           }
         })();
       },
-      [captureAttachmentTarget, focus, readOnly, sendInput]
+      [captureAttachmentTarget, focus, pty, readOnly, sendInput]
     );
 
     const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {

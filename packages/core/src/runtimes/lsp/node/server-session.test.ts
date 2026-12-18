@@ -1,4 +1,4 @@
-import { deferred } from '@emdash/shared/testing';
+import { createStubLogger, deferred } from '@emdash/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { ServerCapabilities } from 'vscode-languageserver-protocol';
 import { LanguageServerSession, type LanguageServerTransport } from './server-session';
@@ -46,7 +46,7 @@ const document = {
   text: 'export const value = 1;\n',
 };
 
-function fixture() {
+function fixture(platform: NodeJS.Platform = process.platform) {
   const servers: TestServer[] = [];
   const connect = vi.fn(async () => {
     const server = new TestServer();
@@ -54,8 +54,12 @@ function fixture() {
     return server;
   });
   const onState = vi.fn();
-  const session = new LanguageServerSession({ rootUri: 'file:///workspace', connect, onState });
-  return { session, servers, connect, onState };
+  const { logger, calls } = createStubLogger({ serverId: 'typescript' });
+  const session = new LanguageServerSession(
+    { rootUri: 'file:///workspace', connect, onState, logger },
+    platform === 'win32'
+  );
+  return { session, servers, connect, onState, calls };
 }
 
 describe('language server session', () => {
@@ -301,33 +305,45 @@ describe('language server session', () => {
     }
   });
 
-  it('clears diagnostics when documents close and ignores diagnostics for older versions', async () => {
-    const { session, servers } = fixture();
-    try {
-      await session.setDocumentSnapshot({ ...document, version: 2 });
-      const diagnostic = {
-        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
-        message: 'error',
-      };
-      servers[0].emit('textDocument/publishDiagnostics', {
-        uri: document.uri,
-        version: 2,
-        diagnostics: [diagnostic],
-      });
-      expect(session.current.diagnostics).toHaveLength(1);
-      servers[0].emit('textDocument/publishDiagnostics', {
-        uri: document.uri,
-        version: 1,
-        diagnostics: [],
-      });
-      expect(session.current.diagnostics[0].diagnostics).toHaveLength(1);
-      await session.closeDocument(document.uri);
-      expect(session.current.diagnostics).toEqual([]);
-      expect(servers[0].messages.at(-1)?.method).toBe('textDocument/didClose');
-    } finally {
-      await session.dispose();
+  it.each([
+    ['linux', document.uri, document.uri],
+    ['win32', 'file:///C:/work/main.ts', 'file:///c%3A/work/main.ts'],
+    ['linux', 'file:///app/(group)/@scope/main.ts', 'file:///app/%28group%29/%40scope/main.ts'],
+  ] as const)(
+    'delivers diagnostics for %s under the open URI %s',
+    async (platform, uri, serverUri) => {
+      const { session, servers, calls } = fixture(platform);
+      try {
+        await session.setDocumentSnapshot({ ...document, uri, version: 2 });
+        const diagnostic = {
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+          message: 'error',
+        };
+        servers[0].emit('textDocument/publishDiagnostics', {
+          uri: serverUri,
+          version: 2,
+          diagnostics: [diagnostic],
+        });
+        expect(session.current.diagnostics).toEqual([
+          { uri, version: 2, diagnostics: [diagnostic] },
+        ]);
+        servers[0].emit('textDocument/publishDiagnostics', {
+          uri: serverUri,
+          version: 1,
+          diagnostics: [],
+        });
+        expect(session.current.diagnostics[0].diagnostics).toHaveLength(1);
+        servers[0].emit('textDocument/publishDiagnostics', { uri: serverUri, diagnostics: [] });
+        expect(session.current.diagnostics).toEqual([{ uri, diagnostics: [] }]);
+        await session.closeDocument(uri);
+        expect(session.current.diagnostics).toEqual([]);
+        expect(servers[0].messages.at(-1)?.method).toBe('textDocument/didClose');
+        expect(calls).toEqual([]);
+      } finally {
+        await session.dispose();
+      }
     }
-  });
+  );
 
   it('keeps workspace diagnostics for files that are not open (Problems view)', async () => {
     const { session, servers, onState } = fixture();
@@ -401,6 +417,64 @@ describe('language server session', () => {
     expect(servers[0].messages.slice(-2).map((m) => m.method)).toEqual(['shutdown', 'exit']);
     expect(servers[0].dispose).toHaveBeenCalledTimes(1);
     await expect(session.setDocumentSnapshot(document)).rejects.toThrow(/disposed/i);
+  });
+
+  it('uses the opened URI for didSave, query, didClose, and clearing diagnostics when given a differently spelled equivalent URI', async () => {
+    const server = new TestServer();
+    server.capabilities = {
+      textDocumentSync: { change: 2, save: { includeText: true } },
+      hoverProvider: true,
+    };
+    const session = new LanguageServerSession(
+      {
+        rootUri: 'file:///C:/workspace',
+        connect: async () => server,
+      },
+      true
+    );
+    const openedUri = 'file:///C:/workspace/a.ts';
+    const altUri = 'file:///c%3A/workspace/a.ts';
+    try {
+      await session.setDocumentSnapshot({
+        uri: openedUri,
+        languageId: 'typescript',
+        version: 1,
+        text: 'const x = 1;\n',
+      });
+      const diagnostic = {
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+        message: 'Unused',
+      };
+      server.emit('textDocument/publishDiagnostics', {
+        uri: altUri,
+        version: 1,
+        diagnostics: [diagnostic],
+      });
+      expect(session.current.diagnostics).toEqual([
+        { uri: openedUri, version: 1, diagnostics: [diagnostic] },
+      ]);
+
+      await session.query('textDocument/hover', altUri, 1, { line: 0, character: 0 });
+      expect(server.messages.at(-1)).toEqual({
+        method: 'textDocument/hover',
+        params: { textDocument: { uri: openedUri }, position: { line: 0, character: 0 } },
+      });
+
+      await session.documentSaved(altUri, 'const x = 1;\n');
+      expect(server.messages.at(-1)).toEqual({
+        method: 'textDocument/didSave',
+        params: { textDocument: { uri: openedUri }, text: 'const x = 1;\n' },
+      });
+
+      await session.closeDocument(altUri);
+      expect(session.current.diagnostics).toEqual([]);
+      expect(server.messages.at(-1)).toEqual({
+        method: 'textDocument/didClose',
+        params: { textDocument: { uri: openedUri } },
+      });
+    } finally {
+      await session.dispose();
+    }
   });
 });
 

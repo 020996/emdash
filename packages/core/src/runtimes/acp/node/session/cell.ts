@@ -12,6 +12,7 @@ import type {
   AcpRuntimeError,
   AcpSendPromptError,
   AcpSetOptionError,
+  AgentState,
   InvalidStateError,
   NormalizedEvent,
   PromptInput,
@@ -40,6 +41,7 @@ import {
   type Command,
   type DomainEvent,
   type Effect,
+  type PermissionOwner,
   SessionMachine,
   type SessionMachineContext,
 } from '#runtimes/acp/node/machine/machine';
@@ -47,6 +49,7 @@ import { createMachineEffectDriver, type MachineEffectDriver } from '../machine/
 import type { PromptAcceptance, SessionCellDeps, SessionPromptResult } from './cell-deps';
 import { PermissionBroker } from './permission-broker';
 import { RawAcpLog, type RawAcpEvent } from './raw-log';
+import { isSessionNotFound } from './session-not-found';
 
 export interface AcpChatHistory {
   committed: TranscriptTurn[];
@@ -72,6 +75,19 @@ export class SessionCell {
   private _acpSessionId: string;
   private configCatalogState: SessionConfigCatalog['kind'] = 'pending';
   private quiesceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Queued prompts dequeued after the connection closed: they never reached the agent. */
+  private unsent: QueuedPrompt[] = [];
+  /** Set by `takeUnsentPrompts`: receives prompts found unsent after that. */
+  private onLateUnsent: ((prompts: QueuedPrompt[]) => void) | null = null;
+  /** Either a manual or a dequeued prompt can be refused just as process exit arrives. */
+  private activeSend: Promise<Result<SessionPromptResult, AcpSendPromptError>> | null = null;
+  /** Agent output received; a prompt the agent never answered or reacted to was not taken. */
+  private agentOutputCount = 0;
+  /** Evidence for this prompt, not a notification or a late update to an older tool. */
+  private promptReactedTo = false;
+  /** Set on session loss: retract from this seq, or keep the entire interrupted turn. */
+  private lostTurn: { retractFrom: number | null } | null = null;
+  private finalHistoryValue: Pick<AcpTranscriptParser, 'history' | 'position'> | null = null;
   private lastRunningAgentCount = 0;
   private readonly effectDriver: MachineEffectDriver<Effect>;
   private preparedPromptEffects: Effect[] | null = null;
@@ -81,8 +97,10 @@ export class SessionCell {
     this._acpSessionId = deps.acpSessionId;
     this.machine = new SessionMachine(deps.conversationId);
     this.transcript = new AcpTranscriptParser({ conversationId: deps.conversationId });
-    this.subagents = new SubagentTranscripts(deps.conversationId, (sessionId) =>
-      this.deps.callbacks?.onSubagentTranscriptChanged?.(sessionId)
+    this.subagents = new SubagentTranscripts(
+      deps.conversationId,
+      (sessionId) => this.deps.callbacks?.onSubagentTranscriptChanged?.(sessionId),
+      { root: this.transcript, routeFor: deps.childTranscriptRoute }
     );
     this.rawLog = new RawAcpLog({
       conversationId: deps.conversationId,
@@ -115,6 +133,14 @@ export class SessionCell {
     return this._acpSessionId;
   }
 
+  get sessionGone(): boolean {
+    return this.finalHistoryValue !== null;
+  }
+
+  get finalHistory() {
+    return this.finalHistoryValue;
+  }
+
   setAcpSessionId(sessionId: string): void {
     this._acpSessionId = sessionId;
     this.rawLog.setAcpSessionId(sessionId);
@@ -125,7 +151,11 @@ export class SessionCell {
     return {
       ...state,
       // Partial replay is never an authoritative transcript position.
-      transcript: state.lifecycle === 'replaying' ? null : this.transcript.snapshot,
+      transcript: this.finalHistory
+        ? { ...this.finalHistory.position, activeTurn: null }
+        : state.lifecycle === 'replaying'
+          ? null
+          : this.transcript.snapshot,
     };
   }
 
@@ -211,9 +241,18 @@ export class SessionCell {
 
   endReplay(at = Date.now()): void {
     const previousRunningAgentCount = this.lastRunningAgentCount;
+    // Ending the replay settles children that never reported how their run ended.
+    const parsers = [
+      this.transcript,
+      ...this.subagents.sessionIds().map((sessionId) => this.subagents.get(sessionId)!),
+    ];
+    const previousAgents = parsers.map((parser) => parser.agents);
     this.transcript.endReplay(at);
     this.subagents.endReplay(at);
     this.dispatchAgentsChangedIfNeeded(previousRunningAgentCount);
+    parsers.forEach((parser, i) =>
+      this.endFinishedChildSessions(previousAgents[i]!, parser.agents)
+    );
     this.applyEvent({ type: 'ReplayEnded', status: 'complete' });
     this.emitTranscriptChanged();
     // Subagents were folded while replaying, when nothing was published for them.
@@ -238,6 +277,15 @@ export class SessionCell {
 
   push(event: NormalizedEvent): void {
     if (event.kind === 'ignored') return;
+    if (
+      !this.promptReactedTo &&
+      !(event.kind === 'message' && event.role === 'user') &&
+      this.transcript.advancesForeground(event)
+    )
+      this.promptReactedTo = true;
+    if (this.isTranscriptEvent(event) && !(event.kind === 'message' && event.role === 'user')) {
+      this.agentOutputCount += 1;
+    }
     if (event.kind === 'mcp_startup_failure') {
       this.mcpStartupFailures.set(event.server, event.error);
       this.deps.callbacks?.onSessionStateChanged?.();
@@ -256,6 +304,7 @@ export class SessionCell {
     }
 
     const previousRunningAgentCount = this.lastRunningAgentCount;
+    const previousAgents = this.transcript.agents;
     this.transcript.pushEvent(event);
     if (event.kind === 'subagent_session') {
       this.subagents.settle(event);
@@ -264,6 +313,7 @@ export class SessionCell {
     }
     if (event.kind === 'config') this.configCatalogState = 'ready';
     this.dispatchAgentsChangedIfNeeded(previousRunningAgentCount);
+    this.endFinishedChildSessions(previousAgents, this.transcript.agents, event);
     if (idleTranscriptEvent) this.scheduleQuiesce();
     this.emitTranscriptChanged();
   }
@@ -271,9 +321,15 @@ export class SessionCell {
   /** An update a subagent (ACP child session `sessionId`) sent on its own session. */
   pushSubagent(sessionId: string, event: NormalizedEvent): void {
     const previousRunningAgentCount = this.lastRunningAgentCount;
+    const previousAgents = this.subagents.get(sessionId)?.agents ?? [];
     this.subagents.push(sessionId, event);
     // A subagent the child started keeps this conversation working too.
     this.dispatchAgentsChangedIfNeeded(previousRunningAgentCount);
+    this.endFinishedChildSessions(
+      previousAgents,
+      this.subagents.get(sessionId)?.agents ?? [],
+      event
+    );
   }
 
   async prompt(
@@ -345,6 +401,15 @@ export class SessionCell {
   }
 
   async cancel(): Promise<Result<void, AcpCancelTurnError>> {
+    if (this.machine.agentTurnActive) {
+      // The agent's own turn has no prompt result to close it, and the quiesce timer no longer
+      // will once Stop clears the activity: close it here, before the queue continues.
+      this.clearQuiesce();
+      const previousRunningAgentCount = this.lastRunningAgentCount;
+      this.transcript.settleTurn({ kind: 'cancelled', reason: 'cancelled' });
+      this.dispatchAgentsChangedIfNeeded(previousRunningAgentCount);
+      this.emitTranscriptChanged();
+    }
     const dispatchResult = this.dispatchFor<AcpCancelTurnError>({ type: 'Cancel' }, [
       'invalid_state',
     ]);
@@ -402,6 +467,7 @@ export class SessionCell {
   }
 
   requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    if (params.sessionId === this.acpSessionId) this.promptReactedTo = true;
     const requestId = crypto.randomUUID();
     const request: AcpPermissionRequest = {
       requestId,
@@ -417,8 +483,14 @@ export class SessionCell {
       sessionId: params.sessionId,
       request: params,
     });
-    this.applyEvent({ type: 'PermissionRequested', request });
-    return this.permissions.request(request);
+    // Registered first: the machine may cancel the request at once.
+    const response = this.permissions.request(request);
+    this.applyEvent({
+      type: 'PermissionRequested',
+      request,
+      owner: this.permissionOwner(params.sessionId),
+    });
+    return response;
   }
 
   async setOption(
@@ -465,8 +537,36 @@ export class SessionCell {
   }
 
   processClosed(exitCode: number | null): void {
+    if (this.machine.lifecycle === 'closed') return;
     this.clearQuiesce();
     this.applyEvent({ type: 'ProcessClosed', exitCode });
+  }
+
+  /**
+   * Takes every queued prompt that has not reached the agent out of this session, in queue
+   * order, so that nothing (not even teardown ending the turn) can send it afterwards. A prompt
+   * in flight found unsent later (its request fails after this) goes to `onLate`.
+   */
+  takeUnsentPrompts(onLate: (prompts: QueuedPrompt[]) => void): QueuedPrompt[] {
+    const taken = [...this.unsent, ...this.machine.queuedPrompts];
+    this.unsent = [];
+    this.onLateUnsent = onLate;
+    for (const prompt of this.machine.queuedPrompts) this.removeQueuedPrompt(prompt.id);
+    return taken;
+  }
+
+  /** Waits, at most `timeoutMs`, to learn whether the in-flight prompt was refused. */
+  async settlePendingSend(timeoutMs: number): Promise<void> {
+    if (!this.activeSend) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)));
+    await Promise.race([this.activeSend.catch(() => {}), timeout]);
+    clearTimeout(timer);
+  }
+
+  private keepUnsent(prompt: QueuedPrompt): void {
+    if (this.onLateUnsent) this.onLateUnsent([prompt]);
+    else this.unsent.push(prompt);
   }
 
   dispose(): void {
@@ -510,8 +610,13 @@ export class SessionCell {
         break;
       case 'permissionResolved':
         if (effect.cancelled) this.permissions.cancel(effect.requestId);
+        // Answered or cancelled, it no longer holds the agent's own turn open.
+        if (this.machine.agentTurnActive && this.machine.lifecycle !== 'closed') {
+          this.scheduleQuiesce();
+        }
         break;
       case 'closed':
+        this.captureLostSessionHistory();
         this.deps.callbacks?.onClosed?.(effect.exitCode);
         break;
       case 'agentEvent':
@@ -523,6 +628,10 @@ export class SessionCell {
       case 'sendPrompt':
         if (this.preparedPromptEffects) {
           this.preparedPromptEffects.push(effect);
+          break;
+        }
+        if (this.deps.agent.signal?.aborted) {
+          this.keepUnsent(effect.prompt);
           break;
         }
         this.deps.callbacks?.onSendQueuedPrompt?.(effect.prompt);
@@ -567,6 +676,19 @@ export class SessionCell {
       return ok({ queued: true });
     }
 
+    const sending = this.runStartedPrompt(prompt, acceptance);
+    this.activeSend = sending;
+    try {
+      return await sending;
+    } finally {
+      if (this.activeSend === sending) this.activeSend = null;
+    }
+  }
+
+  private async runStartedPrompt(
+    prompt: QueuedPrompt,
+    acceptance?: PromptAcceptance
+  ): Promise<Result<SessionPromptResult, AcpSendPromptError>> {
     const messageId = `${this.conversationId}-${this.machine.nextTurnIndex}-user`;
     this.transcript.pushEvent({
       kind: 'message',
@@ -584,10 +706,14 @@ export class SessionCell {
           }
         : {}),
     });
+    const optimisticSeq = this.transcript.activeTurn!.seq;
     this.emitTranscriptChanged();
 
     let outcome: TranscriptTurnOutcome;
     let result: Result<SessionPromptResult, AcpSendPromptError>;
+    let handed = false;
+    let requestedSessionId: string | undefined;
+    let outputBefore = 0;
     try {
       const resolvedAttachments =
         acceptance?.resolvedAttachments ??
@@ -616,6 +742,10 @@ export class SessionCell {
         content: promptRequest.prompt,
       });
       acceptance?.onAccepted({ queued: false });
+      handed = !this.deps.agent.signal?.aborted;
+      outputBefore = this.agentOutputCount;
+      this.promptReactedTo = false;
+      requestedSessionId = promptRequest.sessionId;
       const response = await this.deps.agent.prompt(promptRequest);
       this.rawLog.record({
         kind: 'prompt_result',
@@ -632,6 +762,30 @@ export class SessionCell {
       });
       outcome = { kind: 'error', reason: 'prompt_failed' };
       result = acpErr.promptFailed(toSerializedError(e));
+      const terminated = requestedSessionId && this.deps.isPromptSessionTerminated?.(e);
+      if (
+        requestedSessionId &&
+        (terminated || isSessionNotFound(e, requestedSessionId, this.deps.isSessionNotFound))
+      ) {
+        // A CLI can die after taking the prompt but before emitting any output.
+        // Only a missing-session refusal with no reaction is safe to hand back.
+        const refused = !terminated && !this.promptReactedTo;
+        this.lostTurn = { retractFrom: refused ? optimisticSeq : null };
+        if (!refused) this.transcript.settleTurn(outcome);
+        // If process exit won the race, its cleanup has already run.
+        if (this.disposed || this.machine.lifecycle === 'closed') this.captureLostSessionHistory();
+        if (refused) this.keepUnsent(prompt);
+        // Never TurnEnded here: that would commit a refused user turn and send the queue
+        // head. Closing just this cell drains permissions and children; the adapter lives.
+        if (!this.disposed) this.processClosed(null);
+        return result;
+      }
+      // A queued prompt goes back to the user if the closed connection never wrote it, or if the
+      // agent closed it without a word: a shutting-down agent can drop a prompt it was handed.
+      const silent = this.agentOutputCount === outputBefore;
+      if (!acceptance && this.deps.agent.signal?.aborted && (!handed || silent)) {
+        this.keepUnsent(prompt);
+      }
     }
     // Teardown is bounded, so the provider can answer after this activation was disposed.
     if (this.disposed) {
@@ -643,6 +797,27 @@ export class SessionCell {
     }
     this.settleTurn(outcome);
     return result;
+  }
+
+  /** ProcessClosed settles all child rows before its closed effect notifies the host. */
+  private captureLostSessionHistory(): void {
+    if (!this.lostTurn) return;
+    const { retractFrom } = this.lostTurn;
+    this.lostTurn = null;
+    // A provider echo can move the optimistic user message into history as a separate turn.
+    const history =
+      retractFrom === null
+        ? this.transcript.history
+        : this.transcript.history.filter((turn) => turn.seq < retractFrom);
+    this.finalHistoryValue = {
+      history,
+      position: {
+        ...this.transcript.position,
+        historyRevision: this.transcript.historyRevision + 1,
+        lastCommittedTurnSeq: history.at(-1)?.seq ?? null,
+      },
+    };
+    this.emitTranscriptChanged();
   }
 
   private seedTranscriptMeta(
@@ -665,6 +840,44 @@ export class SessionCell {
     }
     if (completesCatalog) {
       this.emitTranscriptChanged();
+    }
+  }
+
+  private permissionOwner(sessionId: string): PermissionOwner {
+    if (sessionId !== this.acpSessionId) return { kind: 'child', sessionId };
+    const sessionlessAgentRuns = this.transcript.agents.some(
+      (agent) =>
+        agent.background === true &&
+        agent.status === 'running' &&
+        !this.subagents.hasSession(agent.agentId)
+    );
+    return { kind: sessionlessAgentRuns ? 'unattributed' : 'turn' };
+  }
+
+  /**
+   * Cancels the requests of the children whose run is over: those `event` reports as ended,
+   * and the agents of one transcript that went from `previous` to `agents` by finishing.
+   */
+  private endFinishedChildSessions(
+    previous: readonly AgentState[],
+    agents: readonly AgentState[],
+    event?: NormalizedEvent
+  ): void {
+    const ended = new Set<string>();
+    if (agents !== previous) {
+      const finishedBefore = new Set(
+        previous.filter((agent) => agent.status !== 'running').map((agent) => agent.agentId)
+      );
+      for (const agent of agents) {
+        if (agent.status !== 'running' && !finishedBefore.has(agent.agentId)) {
+          ended.add(agent.agentId);
+        }
+      }
+    }
+    const reported = event && reportedEndedChild(event, agents);
+    if (reported) ended.add(reported);
+    for (const childSessionId of ended) {
+      this.applyEvent({ type: 'ChildSessionEnded', childSessionId });
     }
   }
 
@@ -731,13 +944,16 @@ export class SessionCell {
     row: TranscriptSubagent | null;
     config: SessionConfigState;
   }> {
-    return this.subagents.sessionIds().map((sessionId) => {
+    return this.subagents.observedSessionIds().map((sessionId) => {
       const row = this.subagents.row(this.transcript, sessionId);
       const open = row && (row.state === 'running' || row.state === 'requires_action');
       return {
         sessionId,
         row: open ? { ...row, state: 'unknown' as const } : row,
-        config: this.subagents.get(sessionId)?.config ?? this.config,
+        config:
+          this.subagents.get(sessionId)?.config ??
+          this.subagents.droppedConfig(sessionId) ??
+          this.config,
       };
     });
   }
@@ -746,7 +962,7 @@ export class SessionCell {
     if (this.quiesceTimer) clearTimeout(this.quiesceTimer);
     this.quiesceTimer = setTimeout(() => {
       this.quiesceTimer = null;
-      if (!this.machine.agentTurnActive) return;
+      if (!this.machine.agentTurnActive || this.machine.holdsAgentTurn) return;
       this.transcript.settleTurn({ kind: 'done', reason: 'quiesced' });
       this.emitTranscriptChanged();
       this.applyEvent({ type: 'AgentActivity', active: false });
@@ -844,6 +1060,19 @@ function findToolCall(
     }
   }
   return undefined;
+}
+
+/** The child whose run `event` reports as ended, also when it only names the launching call. */
+function reportedEndedChild(
+  event: NormalizedEvent,
+  agents: readonly AgentState[]
+): string | undefined {
+  if (event.kind === 'subagent_session') {
+    return event.state === 'idle' ? event.sessionId : undefined;
+  }
+  if (event.kind !== 'subagent' && event.kind !== 'subagent_update') return undefined;
+  if (event.status !== 'completed' && event.status !== 'failed') return undefined;
+  return event.agentId ?? agents.find((agent) => agent.toolCallId === event.toolCallId)?.agentId;
 }
 
 function machineOutcome(

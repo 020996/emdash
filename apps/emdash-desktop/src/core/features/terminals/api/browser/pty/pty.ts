@@ -60,6 +60,8 @@ export type FrontendPtyConnector = {
     terminal: Pick<Terminal, 'reset' | 'write' | 'onTitleChange'>
   ): Promise<() => void> | (() => void);
   sendInput?(data: string): void;
+  /** Finish reporting input for a recovered or closing pane. */
+  flushInput?(): void;
   resize?(cols: number, rows: number): void;
   /** Input the view discarded before sending it (e.g. keys typed into a read-only pane). */
   dropped?(data: string): void;

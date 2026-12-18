@@ -144,7 +144,15 @@ export const CommitCard = observer(function CommitCard() {
 
   const doPush = async () => {
     setPhase('pushing');
-    const pushResult = await git.push();
+    let pushResult;
+    try {
+      pushResult = git.isPublished ? await git.push() : await git.publishCurrentBranch();
+    } catch (error) {
+      // The commit already landed, so report this as a failed push, not a failed commit.
+      toast.error(`Failed to push: ${errorMessage(error)}`);
+      setPhase('idle');
+      return;
+    }
     if (!pushResult.success) {
       toast.error(`Failed to push: ${formatPushErrorDetail(pushResult.error)}`);
       setPhase('idle');
@@ -305,4 +313,8 @@ function StatusRow({ icon, label }: { icon: React.ReactNode; label: string }) {
       <span>{label}</span>
     </div>
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

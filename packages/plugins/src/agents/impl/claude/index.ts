@@ -4,6 +4,7 @@ import {
 } from '@emdash/core/services/agent-plugins/api/plugins';
 import {
   buildStandardCommand,
+  envConfigRoot,
   homebrewOption,
   passthroughMcpAdapter,
 } from '@emdash/core/services/agent-plugins/api/plugins/helpers';
@@ -12,6 +13,7 @@ import { resolveAdapterAsset } from '../../helpers/adapter-assets';
 import { enrichClaudeUpdate, forgetAgentTitles } from './acp-transform';
 import { claudeAdapter } from './adapter';
 import { claudeAuthStatus } from './auth';
+import { deliverOverCliFlags } from './cli-delivery';
 import { buildClaudeHookConfig } from './hooks';
 import { icon } from './icon';
 import { buildClaudeTrustBehavior } from './trust';
@@ -156,8 +158,16 @@ export const provider = registerPluginBehavior(plugin, {
       },
     }),
     connect: (io, toClient) => {
-      return connectStdioAcp(io, toClient);
+      return deliverOverCliFlags(connectStdioAcp(io, toClient));
     },
+    // claude-agent-acp deletes only this session when its CLI exits. Other
+    // internal errors leave the session usable and must not interrupt its queue.
+    isPromptSessionTerminated: (error) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === -32603 &&
+      error.message ===
+        'Internal error: The Claude Agent process exited unexpectedly. Please start a new session.',
     enrich: enrichClaudeUpdate,
     forgetSession: forgetAgentTitles,
     // claude-agent-acp starts a session without a configured `defaultMode` in `auto`, where
@@ -191,6 +201,10 @@ export const provider = registerPluginBehavior(plugin, {
     ],
   },
   hooks: buildClaudeHookConfig(),
-  mcp: passthroughMcpAdapter('.claude.json'),
+  // `.claude.json` lives in CLAUDE_CONFIG_DIR when set, otherwise in the home directory.
+  mcp: {
+    ...passthroughMcpAdapter('.claude.json'),
+    resolveConfigRoot: envConfigRoot('CLAUDE_CONFIG_DIR', ''),
+  },
   trust: buildClaudeTrustBehavior(),
 });

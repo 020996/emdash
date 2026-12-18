@@ -173,6 +173,7 @@ describe('project account persistence in GitHub actions', () => {
       dismiss: vi.fn(),
       setCloseGuard: vi.fn(),
       hasActiveCloseGuard: false,
+      isClosing: () => false,
     };
     host = document.createElement('div');
     document.body.appendChild(host);
@@ -300,14 +301,14 @@ describe('project account persistence in GitHub actions', () => {
     expect(mocks.createRepository).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: 'work', initializeWithReadme: false })
     );
-    expect(repository.fetchRemote).toHaveBeenCalledWith({
-      providerId: 'github',
-      accountId: 'work',
-    });
-    expect(checkout.publishCurrentBranch).toHaveBeenCalledWith({
-      providerId: 'github',
-      accountId: 'work',
-    });
+    expect(repository.fetchRemote).toHaveBeenCalledWith(
+      { providerId: 'github', accountId: 'work' },
+      { remote: 'origin' }
+    );
+    expect(checkout.publishCurrentBranch).toHaveBeenCalledWith(
+      { providerId: 'github', accountId: 'work' },
+      { remote: 'origin' }
+    );
   });
 
   it('shows the Git error when fetching a linked remote fails', async () => {
@@ -321,7 +322,7 @@ describe('project account persistence in GitHub actions', () => {
     await act(async () => button('Link & Publish').click());
 
     expect(repository.addRemote).toHaveBeenCalledExactlyOnceWith('origin', repositoryUrl);
-    expect(repository.fetchRemote).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(repository.fetchRemote).toHaveBeenCalledExactlyOnceWith(undefined, { remote: 'origin' });
     expect(document.body.textContent).toContain(
       'Failed to fetch remote: Git is not authenticated.'
     );
@@ -482,14 +483,14 @@ describe('project account persistence in GitHub actions', () => {
       'origin',
       'https://gitlab.com/parent/nested/repo.git'
     );
-    expect(repository.fetchRemote).toHaveBeenCalledWith({
-      providerId: 'gitlab',
-      accountId: 'gitlab-work',
-    });
-    expect(checkout.publishCurrentBranch).toHaveBeenCalledWith({
-      providerId: 'gitlab',
-      accountId: 'gitlab-work',
-    });
+    expect(repository.fetchRemote).toHaveBeenCalledWith(
+      { providerId: 'gitlab', accountId: 'gitlab-work' },
+      { remote: 'origin' }
+    );
+    expect(checkout.publishCurrentBranch).toHaveBeenCalledWith(
+      { providerId: 'gitlab', accountId: 'gitlab-work' },
+      { remote: 'origin' }
+    );
   });
 
   it('retains Add Remote action credentials when remembering the account fails', async () => {

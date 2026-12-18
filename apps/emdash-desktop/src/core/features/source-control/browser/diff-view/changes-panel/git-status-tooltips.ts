@@ -25,3 +25,11 @@ export function getPublishTooltipText({
   if (shouldOfferAddRemote) return 'Create or link a remote, then publish this branch';
   return 'Publish branch';
 }
+
+export function shouldOfferAddRemoteButton(
+  remoteCount: number,
+  pushRemoteProvenanceKind: string | undefined,
+  remotesKnown = true
+): boolean {
+  return remotesKnown && (remoteCount === 0 || pushRemoteProvenanceKind === 'broken-setting');
+}

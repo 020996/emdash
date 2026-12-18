@@ -115,6 +115,28 @@ export class PrStore {
         { equals: comparer.structural }
       )
     );
+    // Forget cached fallback-fetch markers when a PR changes state (e.g. closed then
+    // reopened) or is disassociated so a reopened PR refetches after hidden-ref cleanup.
+    this._scope.add(
+      reaction(
+        () => this.pullRequests.map((pr) => ({ url: pr.url, status: pr.status })),
+        (current, previous) => {
+          const prevStatus = new Map((previous ?? []).map((entry) => [entry.url, entry.status]));
+          for (const { url, status } of current) {
+            const before = prevStatus.get(url);
+            if (before !== undefined && before !== status) {
+              this._forgetFallbacksForUrl(url);
+            }
+          }
+          for (const { url } of previous ?? []) {
+            if (!current.some((entry) => entry.url === url)) {
+              this._forgetFallbacksForUrl(url);
+            }
+          }
+        },
+        { equals: comparer.structural }
+      )
+    );
   }
 
   bindDetails(interest: () => { visible: boolean; comments: boolean }): void {
@@ -169,6 +191,11 @@ export class PrStore {
 
   get pullRequests(): readonly PullRequest[] {
     return this.associationStore.pullRequests;
+  }
+
+  /** False until the task's PR association is first derived; `pullRequests` is empty until then. */
+  get associationKnown(): boolean {
+    return this.associationStore.state.kind !== 'unknown';
   }
 
   get pullRequestsObservation(): ProjectHostObservation<readonly PullRequest[]> {
@@ -416,7 +443,11 @@ export class PrStore {
     };
 
     const first = await tryRange();
-    if (first) return first;
+    if (first) {
+      // The commits are here now: a failure recorded earlier no longer applies.
+      this._prFilesFallbacks.delete(key);
+      return first;
+    }
 
     // Without a base remote there is nothing to fetch the PR from — an
     // honest skip instead of a fabricated remote name.
@@ -431,24 +462,43 @@ export class PrStore {
     }
     const fallback: PrFilesFallback = { error: null };
     this._recordFallback(key, fallback);
+    const kind = pr.provider === 'gitlab' ? 'merge request' : 'pull request';
+    // A rejection (a lost connection, a host error) is a failure too: record it, so
+    // later reloads keep the error and Retry instead of showing an empty list.
+    const recordRejection = (error: unknown): never => {
+      const message = (error instanceof Error ? error.message : String(error)).trim();
+      // An empty message would hide the error and its Retry.
+      fallback.error = message || `Could not fetch the ${kind} files.`;
+      throw new Error(fallback.error, { cause: error });
+    };
 
     const prNumber = getPrNumber(pr);
-    let fetched = await this.gitRepositoryStore.fetchRemote();
+    let fetched = await this.gitRepositoryStore.fetchRemote().catch(recordRejection);
+    let fetchedHiddenRef = false;
     if (fetched.success && prNumber !== null && prNumber > 0) {
       // The forge's PR ref lives on the base remote for fork PRs too. Fetch it into a
       // ref nobody checks out: git refuses to fetch into a checked-out branch, and a
       // local branch named after the PR head may be the user's own. `+` forces only
       // that ref; --no-tags keeps the fetch from creating or moving local tags.
-      fetched = await this.gitRepositoryStore.fetchRemote(undefined, {
-        refspec: `+${prHeadRef(prNumber, pr.provider)}:refs/emdash/pr/${prNumber}/head`,
-        noTags: true,
-      });
+      fetched = await this.gitRepositoryStore
+        .fetchRemote(undefined, {
+          refspec: `+${prHeadRef(prNumber, pr.provider)}:refs/emdash/pr/${prNumber}/head`,
+          noTags: true,
+        })
+        .catch(recordRejection);
+      fetchedHiddenRef = fetched.success;
     }
 
-    const retry = await tryRange();
+    const retry = await tryRange().catch(recordRejection);
+    if (fetchedHiddenRef && prNumber !== null && prNumber > 0) {
+      const currentPr = this.pullRequests.find((candidate) => candidate.url === pr.url);
+      if (!currentPr || currentPr.status === 'merged' || currentPr.status === 'closed') {
+        this._forgetFallbacksForUrl(pr.url);
+        void this.gitRepositoryStore.deletePrRef(prNumber).catch(() => {});
+      }
+    }
     if (retry) return retry;
     if (!fetched.success) {
-      const kind = pr.provider === 'gitlab' ? 'merge request' : 'pull request';
       fallback.error = `Could not fetch the ${kind}: ${formatFetchErrorDetail(fetched.error)}`;
       throw new Error(fallback.error);
     }
@@ -460,6 +510,13 @@ export class PrStore {
     for (const oldest of this._prFilesFallbacks.keys()) {
       if (this._prFilesFallbacks.size <= MAX_FALLBACK_RECORDS) break;
       this._prFilesFallbacks.delete(oldest);
+    }
+  }
+
+  private _forgetFallbacksForUrl(url: string): void {
+    const prefix = `${url}\0`;
+    for (const key of this._prFilesFallbacks.keys()) {
+      if (key.startsWith(prefix)) this._prFilesFallbacks.delete(key);
     }
   }
 }

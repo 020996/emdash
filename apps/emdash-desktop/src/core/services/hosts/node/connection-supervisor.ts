@@ -27,6 +27,7 @@ import {
 import type { HostServerOperationOwner } from './remote-host-workspace-server';
 import { translateHostPreparationError } from './runtime-resolution';
 import type { WorkspaceServerConnection } from './workspace-server/connect/wire-connection-manager';
+import { WorkspaceServerProvisionError } from './workspace-server/provision/provisioner';
 
 export type SupervisorWakeCause = 'online' | 'focus' | 'resume' | 'rpc-timeout' | 'retry' | 'timer';
 export type HostConnectionState =
@@ -60,7 +61,8 @@ export type HostConnectionSupervisorOptions = {
     probe(signal: AbortSignal): Promise<void>;
   };
   runtime: {
-    prepare(signal: AbortSignal): Promise<WorkspaceServerTarget>;
+    /** `explicit`: this attempt answers a Connect or Retry, so its start is not automatic. */
+    prepare(signal: AbortSignal, options: { explicit: boolean }): Promise<WorkspaceServerTarget>;
     open(target: WorkspaceServerTarget, signal: AbortSignal): Promise<WireTransport>;
     cancel(): void;
   };
@@ -155,7 +157,7 @@ export class HostConnectionSupervisor {
   /** When the channel was first found suspect in the current doubt episode. */
   private suspectSince: number | undefined;
   /** The current outage, from detach or loss until the next ready. */
-  private episode: { startedAt: number; reason: string; inputRejected: number } | undefined;
+  private episode: { startedAt: number; reason: string } | undefined;
   private lastSampleLog = { at: -Infinity, kind: '' };
   private lastFocusAt = -Infinity;
   private lastOnlineAt = -Infinity;
@@ -163,6 +165,8 @@ export class HostConnectionSupervisor {
   /** Monotonic time of the last `suspendSystem()`, until the matching `resume()`. */
   private suspendedAt: number | undefined;
   private resettingSsh = false;
+  /** A Connect or Retry not yet answered by an attempt of its own, or by a usable channel. */
+  private explicitRequested = false;
 
   constructor(private readonly options: HostConnectionSupervisorOptions) {
     this.scope = options.scope.child('host-connection');
@@ -191,9 +195,6 @@ export class HostConnectionSupervisor {
         this.setSlow(false);
         // Requests may still be outstanding: notice the next silent stretch too.
         this.watchForSlow();
-      },
-      onInputRejected: () => {
-        if (this.episode) this.episode.inputRejected += 1;
       },
       onStreakStarted: () => this.watchForSlow(),
       onDisconnect: () => {
@@ -307,6 +308,7 @@ export class HostConnectionSupervisor {
     if (this.operations.disposed) this.operations = this.scope.child('server-operations');
     if (runtime) {
       this.runtimePolicy = { kind: 'active' };
+      this.explicitRequested = true;
     }
     if (this.sshBlocked || peek(this.state).kind === 'stopped') {
       this.publish({ kind: 'idle' });
@@ -491,11 +493,14 @@ export class HostConnectionSupervisor {
           this.lastValidatedAt = this.wallNow();
           this.suspect = false;
           this.freshEvidenceRequired = false;
+          this.explicitRequested = false;
           if (peek(this.state).kind !== 'ready')
             this.publish({ kind: 'ready', generation: this.generation });
           this.resolveWaiters();
           return;
         case 'pending':
+          // The channel stays attached: a Connect or Retry has nothing to start.
+          this.explicitRequested = false;
           if (verdict.silentForMs >= this.slowAfterMs) this.setSlow(true, verdict.silentForMs);
           if (this.suspectSince === undefined) {
             this.suspectSince = this.clock.now();
@@ -571,7 +576,7 @@ export class HostConnectionSupervisor {
   private beginEpisode(reason: string, detail: { resetSsh?: boolean; silentForMs?: number } = {}) {
     if (this.episode) return;
     const now = this.clock.now();
-    this.episode = { startedAt: now, reason, inputRejected: 0 };
+    this.episode = { startedAt: now, reason };
     const lastAnsweredAt = this.runtimeConnection.lastAnsweredAt;
     this.options.logger?.warn?.('Host connection lost', {
       host: this.options.host,
@@ -742,7 +747,11 @@ export class HostConnectionSupervisor {
 
   stop(): void {
     if (this.scope.disposed) throw this.runtimeUnavailable('Host identity disposed');
+    this.explicitRequested = false;
     void this.operations.dispose(new Error('Host was disconnected'));
+    if (this.runtimePolicy.kind === 'paused' && this.runtimePolicy.reason === 'operation') {
+      this.runtimePolicy = { kind: 'active' };
+    }
     this.cancel();
     this.publish({ kind: 'stopped' });
     this.rejectWaiters(new Error('Host was disconnected'));
@@ -771,9 +780,10 @@ export class HostConnectionSupervisor {
     this.revalidate('retry');
   }
 
-  serverOperationOwner(): HostServerOperationOwner {
+  serverOperationOwner(connectionSignal: () => AbortSignal | undefined): HostServerOperationOwner {
     const scope = this.operations;
     let paused = false;
+    let ssh: AbortSignal | undefined;
     return {
       scope,
       before: async (action, signal) => {
@@ -782,6 +792,8 @@ export class HostConnectionSupervisor {
         if (!action.startsWith('refresh')) {
           this.pauseRuntime(undefined, 'operation');
           paused = true;
+          ssh = connectionSignal();
+          return ssh ? AbortSignal.any([signal, ssh]) : signal;
         }
       },
       settled: (action, result) => {
@@ -789,7 +801,24 @@ export class HostConnectionSupervisor {
         if (result.success) {
           if (action !== 'stop') this.resumeRuntime();
           else this.pauseRuntime();
+        } else if (
+          result.error instanceof SshConnectionFailure ||
+          ssh?.aborted ||
+          this.sshBlocked ||
+          !this.options.ssh.connected()
+        ) {
+          // SSH recovery owns the published state. Do not clear an authentication block or
+          // leave runtime demand paused when the next physical connection becomes usable.
+          this.runtimePolicy =
+            action === 'stop' ? { kind: 'paused', reason: 'stopped' } : { kind: 'active' };
+          if (action !== 'stop') this.options.intent.maintainRuntime();
+          this.start();
         } else {
+          this.options.logger?.warn?.('Workspace server recovery stopped', {
+            host: this.options.host,
+            action,
+            error: result.error instanceof Error ? result.error.message : String(result.error),
+          });
           this.pauseRuntime(
             translateHostPreparationError(this.options.host, 'provisioning', result.error),
             'failed'
@@ -840,8 +869,12 @@ export class HostConnectionSupervisor {
       ((!this.runtimeWanted || this.runtimeBlock) && this.options.ssh.connected())
     ) {
       this.scheduleHealth();
-    } else if (peek(this.state).kind === 'recovering') {
-      // A disconnect may arrive after readiness settles but before this run exits.
+    } else if (
+      peek(this.state).kind === 'recovering' ||
+      (this.runtimeWanted && !this.runtimeBlock)
+    ) {
+      // A disconnect may arrive after readiness settles but before this run exits, and a Connect
+      // or Retry may arrive while a health check holds the attempt slot.
       this.start();
     }
   }
@@ -853,6 +886,8 @@ export class HostConnectionSupervisor {
     let attempt = 0;
     while (this.isCurrent(attemptScope, epoch)) {
       attempt += 1;
+      const explicit = this.explicitRequested;
+      this.explicitRequested = false;
       let phase: HostPreparingPhase = 'connecting';
       const progress = (next: HostPreparingPhase) => {
         phase = next;
@@ -873,9 +908,10 @@ export class HostConnectionSupervisor {
           return;
         }
         progress('provisioning');
+        // An explicit Connect or Retry verifies the daemon again instead of trusting the cache.
         const target =
-          this.target ??
-          (await runWithTimeout((inner) => this.options.runtime.prepare(inner), {
+          (explicit ? undefined : this.target) ??
+          (await runWithTimeout((inner) => this.options.runtime.prepare(inner, { explicit }), {
             signal,
             clock: this.clock,
             timeoutMs: this.options.preparationTimeoutMs ?? 120_000,
@@ -895,6 +931,7 @@ export class HostConnectionSupervisor {
           // The new channel's own evidence starts now.
           this.suspect = false;
           this.freshEvidenceRequired = false;
+          this.explicitRequested = false;
           this.publish({ kind: 'ready', generation: this.generation });
           const episode = this.episode;
           this.episode = undefined;
@@ -904,7 +941,6 @@ export class HostConnectionSupervisor {
               reason: episode.reason,
               episodeSeconds: seconds(this.clock.now() - episode.startedAt),
               attempts: attempt,
-              inputCallsRejected: episode.inputRejected,
             });
           this.info('Host connection ready', {
             generation: this.generation,
@@ -922,7 +958,18 @@ export class HostConnectionSupervisor {
         }
       } catch (error) {
         if (!this.isCurrent(attemptScope, epoch)) return;
+        // The server may have stopped: prepare again, which starts it if it is not running.
+        if (phase !== 'connecting') this.target = undefined;
+        // A Connect or Retry that arrived during this attempt's awaits gets an attempt of its own
+        // now, before any outcome below could pause or block the Host over it.
+        if (this.explicitRequested) continue;
         const issue = translateHostPreparationError(this.options.host, phase, error);
+        if (error instanceof WorkspaceServerProvisionError && error.manualRecovery) {
+          this.runtimePolicy = { kind: 'paused', reason: 'failed', issue };
+          this.publish({ kind: 'paused', reason: 'failed', issue });
+          this.rejectWaiters(issue);
+          return;
+        }
         if (isBlocked(error, issue)) {
           if (phase !== 'connecting') this.runtimePolicy = { kind: 'blocked', issue };
           this.publish({
@@ -955,6 +1002,7 @@ export class HostConnectionSupervisor {
           }
         }
         if (!this.isCurrent(attemptScope, epoch)) return;
+        if (this.explicitRequested) continue;
         const scheduled = this.retrySchedule.delayFor(attempt - 1);
         const outageMs = this.clock.now() - (this.episode?.startedAt ?? startedAt);
         const early = outageMs < (this.options.earlyOutageWindowMs ?? 120_000);

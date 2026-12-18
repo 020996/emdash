@@ -1,6 +1,5 @@
 import type { TerminalShellId } from '@emdash/core/primitives/terminal-shell/api';
 import type { Disposable } from '@emdash/shared/concurrency';
-import { toast } from '@emdash/ui/react/primitives';
 import { ReplicaLog } from '@emdash/wire/live';
 import { computed, makeObservable, observable, reaction, runInAction } from 'mobx';
 import { makeFileLinkHandlers } from '@core/features/editor/api/browser/open-file-in-file-editor';
@@ -15,18 +14,18 @@ import {
   getTerminalsClient,
   type TerminalsClient,
 } from '@core/features/terminals/api/browser/client';
-import { DroppedInputLog } from '@core/features/terminals/api/browser/pty/dropped-input-log';
+import { FailedInputLog } from '@core/features/terminals/api/browser/pty/dropped-input-log';
 import type { FrontendPtyConnector } from '@core/features/terminals/api/browser/pty/pty';
 import {
   HELD_INPUT_MAX_AGE_MS,
   HELD_INPUT_MAX_CHARS,
   PtySession,
-  type HeldInputRefusal,
 } from '@core/features/terminals/api/browser/pty/pty-session';
 import { createXtermLogSink } from '@core/features/terminals/api/browser/pty/xterm-log-sink';
 import { Resource } from '@core/primitives/async-resource/browser/resource';
 import { log } from '@core/primitives/logging/browser/logger';
 import { makePtySessionId } from '@core/primitives/pty/api';
+import { notifyPtyInputRefused } from '@core/primitives/pty/browser/notify-input-refused';
 import { type CreateTerminalParams, type Terminal } from '@core/primitives/terminals/api';
 import { nextTerminalName } from '../../../browser/task-terminal/terminal-tabs';
 
@@ -308,6 +307,7 @@ export class TerminalManagerStore implements Disposable {
       handlers.onOpenFile,
       handlers.onOpenExternal,
       createTerminalsConnector(
+        terminal.id,
         () => this.ensureRuntimeKey(terminal.id),
         () => {
           const state = this.hostAccess?.state;
@@ -317,7 +317,14 @@ export class TerminalManagerStore implements Disposable {
       ),
       () => this.hostAccess?.liveAction.kind !== 'disabled',
       // Keys typed while the terminal starts or re-attaches are type-ahead (#3459).
-      { holdInputWhileConnecting: true, onInputRefused: notifyInputRefused }
+      {
+        holdInputWhileConnecting: true,
+        onInputRefused: (reason) =>
+          notifyPtyInputRefused(reason, {
+            maxChars: HELD_INPUT_MAX_CHARS,
+            maxAgeMs: HELD_INPUT_MAX_AGE_MS,
+          }),
+      }
     );
   }
 
@@ -371,30 +378,20 @@ export class TerminalStore {
   }
 }
 
-function notifyInputRefused(reason: HeldInputRefusal): void {
-  toast.warning('Some typed input was not sent', {
-    description:
-      reason === 'size'
-        ? `The terminal was not ready yet, and input past ${HELD_INPUT_MAX_CHARS.toLocaleString('en-US')} characters is not kept. Type it again once it is ready.`
-        : reason === 'age'
-          ? `The terminal was not ready within ${HELD_INPUT_MAX_AGE_MS / 1000} s, so what was typed meanwhile was discarded.`
-          : 'The connection dropped before the terminal was ready, so what was typed meanwhile was discarded.',
-  });
-}
-
 function terminalErrorMessage(error: { type: string; message?: string }): string {
   return error.message ?? `Terminal operation failed: ${error.type}`;
 }
 
 function createTerminalsConnector(
+  terminalId: string,
   key: () => Promise<TerminalRuntimeKey>,
   generation: () => number | undefined,
   store: () => TerminalStore | undefined
 ): FrontendPtyConnector {
   let runtimePromise: Promise<TerminalsClient> | null = null;
-  const dropped = new DroppedInputLog(
-    'TerminalManagerStore: dropped terminal input while the host was unavailable',
-    {}
+  const failedInput = new FailedInputLog(
+    'TerminalManagerStore: terminal input calls failed or could not be confirmed',
+    { terminalId }
   );
   const runtime = () => {
     runtimePromise ??= getTerminalsClient();
@@ -421,35 +418,22 @@ function createTerminalsConnector(
         throw error;
       }
       return () => {
-        dropped.flush();
+        failedInput.flush();
         void binding.dispose();
       };
     },
     sendInput(data: string) {
       store()?.noteInput();
       const sentGeneration = generation();
-      if (sentGeneration === undefined) {
-        dropped.dropped(data);
-        return;
-      }
-      dropped.flush();
-      void Promise.all([runtime(), key()])
-        .then(async ([terminalsRuntime, terminalKey]) => {
-          if (generation() !== sentGeneration) {
-            dropped.dropped(data);
-            return;
-          }
-          const result = await terminalsRuntime.sendInput({ ...terminalKey, data });
-          if (!result.success) {
-            log.warn('TerminalManagerStore: terminal input failed', {
-              terminalId: terminalKey.terminalId,
-              error: result.error,
-            });
-          }
-        })
-        .catch((error) => {
-          log.warn('TerminalManagerStore: failed to send terminal input', { error });
-        });
+      void failedInput.track(data, async () => {
+        if (sentGeneration === undefined) return;
+        const [terminalsRuntime, terminalKey] = await Promise.all([runtime(), key()]);
+        if (generation() !== sentGeneration) return;
+        return terminalsRuntime.sendInput({ ...terminalKey, data });
+      });
+    },
+    flushInput() {
+      failedInput.flush();
     },
     resize(cols: number, rows: number) {
       store()?.noteInput();

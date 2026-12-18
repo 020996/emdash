@@ -1,11 +1,13 @@
 import { err, ok } from '@emdash/shared';
 import { deferred } from '@emdash/shared/testing';
+import { toast } from '@emdash/ui/react/primitives';
 import { LiveJobFailedError } from '@emdash/wire/live';
 import { cell } from '@emdash/wire/state';
 import { expose } from '@emdash/wire/state';
 import { createTestWire } from '@emdash/wire/testing';
 import { runInAction } from 'mobx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openFileStore } from '@core/features/editor/api/browser/open-file-store/open-file-store';
 import type {
   ProjectHostAccess,
   ProjectHostAccessState,
@@ -221,7 +223,7 @@ describe('TaskManagerStore lifecycle', () => {
     hostState = { kind: 'ready', hostGeneration: 1 };
     wire = createTaskWire();
     mocks.deleteBySubject.mockResolvedValue(undefined);
-    mocks.deleteTasks.mockResolvedValue(undefined);
+    mocks.deleteTasks.mockResolvedValue({ worktreeErrors: [], removedWorktreeTaskIds: [] });
     mocks.getTasks.mockResolvedValue([]);
     mocks.getProjectManagerStore.mockReturnValue({ projects: new Map() });
   });
@@ -329,6 +331,53 @@ describe('TaskManagerStore lifecycle', () => {
       options: undefined,
     });
     expect(manager.tasks.has('task-1')).toBe(false);
+    manager.dispose();
+  });
+
+  it.each([
+    ['drops', ['task-1']],
+    ['keeps', []],
+  ])(
+    '%s unsaved buffers of a deleted task by whether its worktree was removed: %j',
+    async (_verb, removedWorktreeTaskIds) => {
+      const manager = makeTaskManager();
+      mocks.deleteTasks.mockResolvedValueOnce({ worktreeErrors: [], removedWorktreeTaskIds });
+      const discardUnder = vi.spyOn(openFileStore, 'discardUnder').mockImplementation(() => {});
+      const store = createUnprovisionedTask(makeTask());
+      store.transitionToProvisioned(makeTask(), '/tmp/workspace-1', 'workspace-1');
+      runInAction(() => {
+        manager.tasks.set('task-1', store);
+      });
+
+      await manager.deleteTasks(['task-1']);
+
+      if (removedWorktreeTaskIds.length === 0) {
+        expect(discardUnder).not.toHaveBeenCalled();
+      } else {
+        expect(discardUnder).toHaveBeenCalledOnce();
+        expect(discardUnder.mock.calls[0][0].path.segments).toEqual(['tmp', 'workspace-1']);
+      }
+      discardUnder.mockRestore();
+      manager.dispose();
+    }
+  );
+
+  it('shows a worktree the host kept and does not restore the deleted task', async () => {
+    const manager = makeTaskManager();
+    mocks.deleteTasks.mockResolvedValueOnce({
+      worktreeErrors: ['worktree stayed'],
+      removedWorktreeTaskIds: [],
+    });
+    runInAction(() => {
+      manager.tasks.set('task-1', createUnprovisionedTask(makeTask()));
+    });
+
+    await manager.deleteTasks(['task-1']);
+
+    expect(manager.tasks.has('task-1')).toBe(false);
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Worktree not removed', {
+      description: 'worktree stayed',
+    });
     manager.dispose();
   });
 

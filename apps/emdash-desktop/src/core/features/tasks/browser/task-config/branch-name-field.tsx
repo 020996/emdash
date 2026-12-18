@@ -14,9 +14,15 @@ interface BranchNameFieldProps {
   >;
   pushBranch?: boolean;
   onPushBranchChange?: (value: boolean) => void;
+  pushPending?: boolean;
 }
 
-export function BranchNameField({ state, pushBranch, onPushBranchChange }: BranchNameFieldProps) {
+export function BranchNameField({
+  state,
+  pushBranch,
+  onPushBranchChange,
+  pushPending = false,
+}: BranchNameFieldProps) {
   const { autoBranchName } = useTaskConfig();
   const { branchName, setBranchName, branchAlreadyExists } = state;
   const showPush = pushBranch !== undefined && onPushBranchChange !== undefined;
@@ -55,8 +61,16 @@ export function BranchNameField({ state, pushBranch, onPushBranchChange }: Branc
           )}
           {showPush && (
             <div className="flex items-center gap-2">
-              <Switch size="sm" checked={pushBranch} onCheckedChange={onPushBranchChange} />
+              <Switch
+                size="sm"
+                aria-label="Push branch to remote"
+                checked={pushBranch}
+                onCheckedChange={onPushBranchChange}
+              />
               <Label>Push branch to remote</Label>
+              {pushPending && (
+                <span className="text-xs text-foreground-muted">Checking remotes…</span>
+              )}
             </div>
           )}
         </div>

@@ -23,7 +23,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
  *   CLOSE (implicit): next new user message while a turn is active → closeActive + open.
  */
 import type { AgentState, AgentStatus } from '../models/agents';
-import { providerConfigOptionSchema } from '../models/config';
+import { agentConfigOptionSchema } from '../models/config';
 import type { SessionCommand, SessionConfigState, SessionUsage } from '../models/config';
 import { initialSessionConfigState } from '../models/config';
 import { SESSION_PLAN_ID, type PlanState } from '../models/plan';
@@ -74,6 +74,8 @@ export interface ParserState {
   replaying: boolean;
   /** Children announced in this replay that have not reported a state since. */
   replayUnstated: ReadonlySet<string>;
+  /** Owner turn seq per announced child session id, for row lookup by id. */
+  subagentRowTurns: ReadonlyMap<string, number>;
 }
 
 export type ReducerInput =
@@ -109,6 +111,7 @@ export function initialState(): ParserState {
     historyRevision: 0,
     replaying: false,
     replayUnstated: new Set(),
+    subagentRowTurns: new Map(),
   };
 }
 
@@ -142,7 +145,7 @@ export function closeActive(
   if (!t.active) return t;
   const committed: TranscriptTurn = {
     ...t.active,
-    items: finalizeItems(t.active.items, at),
+    items: finalizeItems(t.active.items, at, outcome),
     ...(outcome !== undefined ? { outcome } : {}),
   };
   return { committed: [...t.committed, committed], active: null };
@@ -211,25 +214,26 @@ function updateAgentSlice(
   const agentId = event.agentId ?? existing?.agentId ?? event.toolCallId;
   if (!agentId) return agents;
   const toolCallId = event.toolCallId ?? existing?.toolCallId ?? agentId;
-  const status = event.status === null && existing ? existing.status : toAgentStatus(event.status);
-  const completedAt =
-    status === 'completed' || status === 'failed'
-      ? { completedAt: at }
-      : idx >= 0
-        ? agents[idx].completedAt !== undefined
-          ? { completedAt: agents[idx].completedAt }
-          : {}
-        : {};
+  const status =
+    event.status === null && existing
+      ? event.kind === 'subagent' && event.agentId !== undefined && existing.status === 'failed'
+        ? 'running'
+        : existing.status
+      : toAgentStatus(event.status);
+  const completedAt = status === 'completed' || status === 'failed' ? { completedAt: at } : {};
+  const previous = existing
+    ? (({ completedAt: _previousCompletedAt, ...rest }) => rest)(existing)
+    : undefined;
 
   if (event.kind === 'subagent') {
     const next: AgentState = {
-      ...(idx >= 0 ? agents[idx] : {}),
+      ...(previous ?? {}),
       agentId,
       toolCallId,
       launchTurnId: existing?.launchTurnId ?? launchTurnId,
       name: event.title,
       status,
-      startedAt: idx >= 0 ? agents[idx].startedAt : at,
+      startedAt: existing ? existing.startedAt : at,
       ...(event.background !== undefined ? { background: event.background } : {}),
       ...(event.outputFile !== undefined ? { outputFile: event.outputFile } : {}),
       ...completedAt,
@@ -238,15 +242,13 @@ function updateAgentSlice(
   }
 
   const next: AgentState = {
-    ...(idx >= 0
-      ? agents[idx]
-      : {
-          agentId,
-          toolCallId,
-          launchTurnId,
-          name: agentId,
-          startedAt: at,
-        }),
+    ...(previous ?? {
+      agentId,
+      toolCallId,
+      launchTurnId,
+      name: agentId,
+      startedAt: at,
+    }),
     agentId,
     toolCallId,
     status,
@@ -373,7 +375,7 @@ function upsertSubagent(
   at: number,
   deps: ReducerDeps,
   replaying: boolean
-): TranscriptSlice {
+): { slice: TranscriptSlice; turnSeq: number } {
   const turns = t.active ? [...t.committed, t.active] : t.committed;
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const turn = turns[i];
@@ -383,8 +385,11 @@ function upsertSubagent(
     if (idx < 0) continue;
     const item = turn.items[idx] as TranscriptSubagent;
     const next = patchSubagent(item, event, at, replaying);
-    if (next === item) return t;
-    return replaceTurn(t, { ...turn, items: turn.items.map((it, j) => (j === idx ? next : it)) });
+    if (next === item) return { slice: t, turnSeq: turn.seq };
+    return {
+      slice: replaceTurn(t, { ...turn, items: turn.items.map((it, j) => (j === idx ? next : it)) }),
+      turnSeq: turn.seq,
+    };
   }
 
   const owner: TranscriptTurn = t.active ??
@@ -409,8 +414,11 @@ function upsertSubagent(
     at
   );
   const turn = { ...owner, items: [...owner.items, announced] };
-  if (t.active) return { ...t, active: turn };
-  return { committed: [...t.committed.slice(0, -1), turn], active: null };
+  if (t.active) return { slice: { ...t, active: turn }, turnSeq: turn.seq };
+  return {
+    slice: { committed: [...t.committed.slice(0, -1), turn], active: null },
+    turnSeq: turn.seq,
+  };
 }
 
 /**
@@ -594,10 +602,28 @@ function reduceInput(s: ParserState, input: ReducerInput, deps: ReducerDeps): Pa
   }
 
   if (input.kind === 'turn_end') {
+    const cancelledLaunches =
+      input.outcome?.kind === 'cancelled' && s.transcript.active
+        ? collectLaunchingSubagentCallIds(s.transcript.active.items)
+        : null;
     const transcript = closeActive(s.transcript, input.at, input.outcome);
-    return transcript === s.transcript
-      ? { ...s, segment: initialSegment() }
-      : { ...s, transcript, segment: initialSegment() };
+    const hasMatchingAgent =
+      cancelledLaunches !== null &&
+      cancelledLaunches.size > 0 &&
+      s.agents.some(
+        (agent) => agent.status === 'running' && cancelledLaunches.has(agent.toolCallId)
+      );
+    const agents = hasMatchingAgent
+      ? s.agents.map((agent) =>
+          agent.status === 'running' && cancelledLaunches.has(agent.toolCallId)
+            ? { ...agent, status: 'failed' as const, completedAt: input.at }
+            : agent
+        )
+      : s.agents;
+    if (transcript === s.transcript && agents === s.agents) {
+      return { ...s, segment: initialSegment() };
+    }
+    return { ...s, transcript, agents, segment: initialSegment() };
   }
 
   let event =
@@ -634,7 +660,7 @@ function reduceInput(s: ParserState, input: ReducerInput, deps: ReducerDeps): Pa
     }
     case 'config': {
       const options = event.options.flatMap((option) => {
-        const parsed = providerConfigOptionSchema.safeParse(option);
+        const parsed = agentConfigOptionSchema.safeParse(option);
         return parsed.success ? [parsed.data] : [];
       });
       return { ...s, config: { ...s.config, options } };
@@ -669,9 +695,10 @@ function reduceInput(s: ParserState, input: ReducerInput, deps: ReducerDeps): Pa
       const launchedBy = s.agents.find(
         (agent) => agent.agentId === event.sessionId && s.toolOwners.has(agent.toolCallId)
       );
-      const transcript = launchedBy
-        ? s.transcript
+      const upserted = launchedBy
+        ? null
         : upsertSubagent(s.transcript, event, input.at, deps, s.replaying);
+      const transcript = upserted?.slice ?? s.transcript;
       const agents = updateSubagentAgent(s.agents, event, input.at);
       const replayUnstated = trackReplayState(s, event);
       if (
@@ -682,7 +709,11 @@ function reduceInput(s: ParserState, input: ReducerInput, deps: ReducerDeps): Pa
         return s;
       }
       assertTranscriptInvariants(transcript);
-      const next = { ...s, transcript, agents, replayUnstated };
+      const subagentRowTurns =
+        upserted && s.subagentRowTurns.get(event.sessionId) !== upserted.turnSeq
+          ? new Map(s.subagentRowTurns).set(event.sessionId, upserted.turnSeq)
+          : s.subagentRowTurns;
+      const next = { ...s, transcript, agents, replayUnstated, subagentRowTurns };
       // A launch tool call that names this child as its agent settles with it.
       const launchCallId = agents.find((agent) => agent.agentId === event.sessionId)?.toolCallId;
       if (event.state !== 'idle' || !launchCallId || !s.toolOwners.has(launchCallId)) return next;
@@ -784,7 +815,14 @@ function reduceInput(s: ParserState, input: ReducerInput, deps: ReducerDeps): Pa
   let agents = s.agents;
   for (const operation of operations) {
     items = foldItem(items, operation, turnId, input.at);
-    agents = updateAgentSlice(agents, operation, turnId, input.at);
+    const staysCancelledLaunch =
+      operation.kind === 'subagent' &&
+      operation.agentId === undefined &&
+      operation.status !== 'completed' &&
+      hasCancelledSpawnToolCall(items, operation.toolCallId);
+    if (!staysCancelledLaunch) {
+      agents = updateAgentSlice(agents, operation, turnId, input.at);
+    }
   }
   const updated = items === owner.items ? owner : { ...owner, items };
   const transcript = isActive
@@ -821,4 +859,44 @@ function reduceInput(s: ParserState, input: ReducerInput, deps: ReducerDeps): Pa
   }
   assertTranscriptInvariants(result.transcript);
   return result;
+}
+
+function collectLaunchingSubagentCallIds(
+  items: readonly (TranscriptItem | ToolNode)[],
+  out = new Set<string>()
+): Set<string> {
+  for (const item of items) {
+    const isLaunchingSubagent =
+      item.kind === 'spawn-subagent-tool-call' &&
+      item.status === 'running' &&
+      !(item.background === true && item.agentId);
+    if (isLaunchingSubagent) {
+      out.add(item.toolCallId);
+    } else if ('background' in item && item.background === true) {
+      continue;
+    }
+    if ('children' in item && item.children?.length) {
+      collectLaunchingSubagentCallIds(item.children, out);
+    }
+  }
+  return out;
+}
+
+function hasCancelledSpawnToolCall(
+  items: readonly (TranscriptItem | ToolNode)[],
+  toolCallId: string
+): boolean {
+  for (const item of items) {
+    if (
+      item.kind === 'spawn-subagent-tool-call' &&
+      item.toolCallId === toolCallId &&
+      item.outcome === 'cancelled'
+    ) {
+      return true;
+    }
+    if ('children' in item && item.children?.length) {
+      if (hasCancelledSpawnToolCall(item.children, toolCallId)) return true;
+    }
+  }
+  return false;
 }

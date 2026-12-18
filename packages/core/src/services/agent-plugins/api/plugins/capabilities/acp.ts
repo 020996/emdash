@@ -50,6 +50,11 @@ export interface AcpProcessIo {
  * structurally — only the methods emdash actually uses are required here.
  */
 export interface AcpAgentApi {
+  /**
+   * Aborts when the connection closes. The SDK rejects a request made after that without
+   * writing it, so a prompt sent while this is aborted never reached the agent.
+   */
+  readonly signal?: AbortSignal;
   initialize(params: InitializeRequest): Promise<InitializeResponse>;
   newSession(params: NewSessionRequest): Promise<NewSessionResponse>;
   /** Optional — only available when the agent advertises the `loadSession` capability. */
@@ -133,6 +138,9 @@ export interface IAcpBehavior {
 
   /** Recognize provider-specific proof that session/load's requested session is missing. */
   isSessionNotFound?(error: unknown, sessionId: string): boolean;
+
+  /** The running prompt failed because its session ended, not because the prompt was refused. */
+  isPromptSessionTerminated?(error: unknown): boolean;
 
   /** Adapt provider terminal semantics; omitted means literal executable + argv. */
   terminalCommand?(request: Pick<CreateTerminalRequest, 'command' | 'args'>): CommandSpec;

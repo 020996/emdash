@@ -1,4 +1,3 @@
-import { reaction } from 'mobx';
 import type { ConversationStore } from '@core/features/conversations/api/browser/conversation-manager';
 import { conversationRegistry } from '@core/features/conversations/api/browser/stores/conversation-registry';
 import { getConversationSessionManager } from '@core/features/conversations/browser/stores/conversation-session-manager';
@@ -7,6 +6,8 @@ import type {
   TabHandle,
   TabResource,
 } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
+import { closeTabOnMembershipLoss } from './close-tab-on-membership-loss';
+import { renameConversationWithFeedback } from './rename-conversation';
 
 /**
  * Domain resource for a single open conversation tab.
@@ -22,27 +23,17 @@ import type {
 export class ConversationTabResource implements TabResource {
   readonly store: ConversationStore;
   private readonly _taskId: string;
-  private readonly _disposers: (() => void)[];
+  private readonly stopWatchingMembership: () => void;
   private _sessionAcquired = false;
 
   constructor(store: ConversationStore, taskId: string, handle: TabHandle) {
     this.store = store;
     this._taskId = taskId;
-    const conversationId = store.data.id;
-
-    this._disposers = [
-      // Auto-close this tab when the conversation is deleted.
-      reaction(
-        () => conversationRegistry.get(taskId)?.conversations.has(conversationId) ?? false,
-        (exists) => {
-          if (!exists) void handle.close();
-        }
-      ),
-    ];
+    this.stopWatchingMembership = closeTabOnMembershipLoss(taskId, store.data.id, handle);
   }
 
   dispose(): void {
-    for (const d of this._disposers) d();
+    this.stopWatchingMembership();
     if (!this._sessionAcquired) return;
     this._sessionAcquired = false;
     getConversationSessionManager(this._taskId).release(this.store.data.id);
@@ -70,6 +61,10 @@ export class ConversationTabResource implements TabResource {
   }
 
   rename(name: string): void {
-    void conversationRegistry.get(this._taskId)?.renameConversation(this.store.data.id, name);
+    renameConversationWithFeedback(
+      conversationRegistry.get(this._taskId),
+      this.store.data.id,
+      name
+    );
   }
 }

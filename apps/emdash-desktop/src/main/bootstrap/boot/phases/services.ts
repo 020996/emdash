@@ -4,6 +4,7 @@ import {
   LOCAL_HOST_REF,
   type HostRef,
 } from '@emdash/core/primitives/host/api';
+import { encodeResourceUri } from '@emdash/core/primitives/path/api';
 import { integrationPluginRegistry } from '@emdash/plugins/integrations';
 import { pullRequestsPluginRegistry } from '@emdash/plugins/pull-requests';
 import { repositoryPluginRegistry } from '@emdash/plugins/repository';
@@ -101,6 +102,7 @@ import {
   deactivateWorkspaceParticipants,
 } from '@core/features/workspaces/api/node/lifecycle-participants';
 import { WorkspacePlacementResolver } from '@core/features/workspaces/api/node/placement/workspace-placement-resolver';
+import { resolveProjectWorkspaceTarget } from '@core/features/workspaces/api/node/project-workspace-target';
 import { WorkspaceCreations } from '@core/features/workspaces/api/node/registry-verbs';
 import { acquireWorkspaceRuntime } from '@core/features/workspaces/api/node/runtime-access';
 import type { TaskProviderOpts } from '@core/features/workspaces/api/node/workspace-factory';
@@ -439,6 +441,8 @@ export async function bootServices(
       getMementosRuntimeClient,
       telemetry: telemetryService,
       evictFileSearchRoot: fileSearchRuntime.evictRoot,
+      forgetEditorBuffers: (path, host) =>
+        database.editorBuffer.clearBuffersUnder(encodeResourceUri({ host, path })),
     },
   });
   const searchService = createSearchService({
@@ -467,7 +471,8 @@ export async function bootServices(
             const attached = projectManager.requireAttached(project.id);
             return attached.success ? attached.data.repoFacts.get() : null;
           },
-          resolveWorkspace: (workspaceId) => workspaceIdentity.resolve(workspaceId),
+          resolveProjectWorkspace: (project, workspaceId) =>
+            resolveProjectWorkspaceTarget(db, project, workspaceId),
           resolveWorktreePool: (project) => workspacePlacement.resolveWorktreePool(project),
         },
         automation
