@@ -56,6 +56,22 @@ export function UserMessageCard(props: { data: ChatMessage; ctx: RenderCtx; vars
     return layoutBlockStack(blocks, innerCtx, { isCollapsed: ctx.isCollapsed });
   });
 
+  // ponytail: hug short prose like a chat bubble. The stack is laid out at the full inner width
+  // and prose reports its longest line, so shrinking the card never changes line breaks or the
+  // predicted height. Code, tables and other blocks keep the full column width.
+  const hugWidth = createMemo(() => {
+    const s = stack();
+    if (
+      !s ||
+      !s.layout.placed.every(({ child }) => (child.layout as { kind?: string }).kind === 'prose')
+    )
+      return undefined;
+    const count = props.data.attachments?.length ?? 0;
+    const strip = count * props.vars.attachThumb + Math.max(0, count - 1) * props.vars.attachGap;
+    const pad = 2 * props.vars.userCardPadX + 2 * props.vars.cardBorder;
+    return Math.ceil(Math.max(s.width, strip)) + pad;
+  });
+
   const fullContentH = createMemo(() => {
     const ctx = mCtx();
     if (!ctx) return props.vars.collapsedMaxH;
@@ -101,6 +117,9 @@ export function UserMessageCard(props: { data: ChatMessage; ctx: RenderCtx; vars
         // at rest (so the user can scroll long messages).
         'overflow-y': isCardAnimating(props.ctx) || !isExpanded() ? 'hidden' : 'auto',
         cursor: !isExpanded() && isOverflowing() ? 'pointer' : 'default',
+        ...(hugWidth()
+          ? { width: `${hugWidth()}px`, 'max-width': '100%', 'margin-left': 'auto' }
+          : {}),
       }}
     >
       <div class={srOnly}>{plainText()}</div>

@@ -957,8 +957,9 @@
   --chat-bg-2: var(--background-2);
   --chat-bg-3: var(--background-3);
   --chat-border: var(--border);
-  --chat-user-card-bg: var(--background-1);
-  --chat-user-card-border: var(--border);
+  /* Borderless bubble tinted from the text color, so it reads on any theme and see-through window. */
+  --chat-user-card-bg: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --chat-user-card-border: transparent;
   --chat-user-card-border-hover: var(--border-1);
   --chat-mention-chip-bg: var(--background-2);
   --chat-mention-chip-fg: var(--foreground);
@@ -979,7 +980,9 @@
   --chat-mention-bg: var(--background-info);
   --chat-mention-fg: var(--foreground-info);
   --chat-code-bg: var(--background-1);
-  --chat-code-inline-bg: rgba(0, 0, 0, 0.06);
+  /* Inline code reads as tinted text, terminal style, without a chip behind it. */
+  --chat-code-inline-bg: transparent;
+  --chat-code-inline-fg: color-mix(in oklab, var(--chat-link) 55%, var(--foreground));
   --chat-table-header-bg: var(--background-1);
   /* Keep in sync with CHAT_FONT_SANS / CHAT_FONT_MONO in
      src/core/features/conversations/api/browser/chat/chat-font-stacks.ts — chat-ui
@@ -1005,8 +1008,9 @@
   --chat-bg-2: var(--background-2);
   --chat-bg-3: var(--background-3);
   --chat-border: var(--border);
-  --chat-user-card-bg: var(--background-3);
-  --chat-user-card-border: var(--border);
+  /* Borderless bubble tinted from the text color, so it reads on any theme and see-through window. */
+  --chat-user-card-bg: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --chat-user-card-border: transparent;
   --chat-user-card-border-hover: var(--border-1);
   --chat-mention-chip-bg: var(--neutral-5);
   --chat-mention-chip-fg: var(--foreground);
@@ -1027,7 +1031,9 @@
   --chat-mention-bg: var(--background-info);
   --chat-mention-fg: var(--foreground-info);
   --chat-code-bg: var(--background-2);
-  --chat-code-inline-bg: rgba(255, 255, 255, 0.08);
+  /* Inline code reads as tinted text, terminal style, without a chip behind it. */
+  --chat-code-inline-bg: transparent;
+  --chat-code-inline-fg: color-mix(in oklab, var(--chat-link) 55%, var(--foreground));
   --chat-table-header-bg: var(--background-2);
   /* Keep in sync with CHAT_FONT_SANS / CHAT_FONT_MONO in
      src/core/features/conversations/api/browser/chat/chat-font-stacks.ts — chat-ui
@@ -1745,8 +1751,7 @@
 /* Sticky controls drawn over scrolling content (tab bar "+", chat composer, pinned user
    message): with a see-through window the translucent surface lets the tabs underneath show through, so cover them like a popup. */
 .em-transparent .em-sticky-cover {
-  background-color: color-mix(in oklab, var(--glass-src-surface-base) 88%, transparent);
-  backdrop-filter: blur(12px);
+  background-color: var(--glass-src-surface-base);
 }
 
 /* Popups (menus, comboboxes, popovers) portal out as .surface-elevated; they take the canvas

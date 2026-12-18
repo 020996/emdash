@@ -17,6 +17,9 @@ export const band = style({
   backgroundColor: vars.surface,
   color: vars.foreground,
   fontSize: tokenVars.textXs,
+  selectors: {
+    '[data-docked] &': { borderRadius: 0, borderLeftWidth: 0, borderRightWidth: 0 },
+  },
 });
 
 export const bandConnectedBelow = style({

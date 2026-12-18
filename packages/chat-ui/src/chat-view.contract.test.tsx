@@ -138,8 +138,9 @@ describe('createChatView', () => {
 
     const pinRect = pinnedCard!.getBoundingClientRect();
     const probeRect = probe!.getBoundingClientRect();
-    expect(Math.abs(pinRect.left - probeRect.left)).toBeLessThan(1);
-    expect(Math.abs(pinRect.width - probeRect.width)).toBeLessThan(1);
+    // Short prose hugs its text as a right-aligned bubble; it never exceeds the column.
+    expect(Math.abs(pinRect.right - probeRect.right)).toBeLessThan(1);
+    expect(pinRect.width).toBeLessThanOrEqual(probeRect.width + 1);
 
     view.dispose();
     ctx.dispose();
@@ -561,8 +562,8 @@ describe('scroll range at the fit boundary', () => {
           }
         };
         // main: bottom=1164, height=1664; no unrequested movement on any nudge or return.
-        expect(bottom).toBe(1164);
-        expect(height).toBe(1664);
+        expect(bottom).toBe(804);
+        expect(height).toBe(1304);
         await checkScroll(bottom, () => view.scrollToBottom());
         view.setScrollMode(pinTopMode('outgoing'));
         for (const delta of [1, 47, 49]) {
@@ -644,7 +645,7 @@ describe('scroll range at the fit boundary', () => {
     const f = await mount([paragraphs(6), 'Hi!'], zoom);
     try {
       const natural = parseFloat(f.canvas.style.height);
-      expect(natural).toBe(496);
+      expect(natural).toBe(424);
       f.host.style.height = `${natural + 1}px`;
       await nextPaint();
       let peak = 0;
@@ -709,9 +710,9 @@ describe('scroll range at the fit boundary', () => {
           f.composer.style.height = '80px';
         });
         // main: the full pin is 268 / 952. Only the two-turn chat fits at 80px.
-        expect(initial).toBe(n === 2 ? 0 : 952);
-        expect(grown).toBe(n === 2 ? 268 : 952);
-        expect(gap).toBe(168);
+        expect(initial).toBe(n === 2 ? 0 : 700);
+        expect(grown).toBe(n === 2 ? 109 : 700);
+        expect(gap).toBe(n === 2 ? 89 : 212);
         expect(f.scroll.scrollTop).toBe(initial);
         expect(Math.max(grow, shrink)).toBe(Math.abs(grown - initial));
       } finally {
@@ -748,8 +749,8 @@ describe('scroll range at the fit boundary', () => {
         expect(peak).toBeLessThanOrEqual(narrow);
         // Rewrapping the reply uses natural overflow. Rewrapping the earlier turn
         // puts the last prompt fully behind the composer, granting main's full pin.
-        expect(narrow).toBe(wrap === 'reply' ? 186 : 508);
-        expect(gap).toBe(wrap === 'reply' ? 24 : 346);
+        expect(narrow).toBe(wrap === 'reply' ? 114 : 472);
+        expect(gap).toBe(wrap === 'reply' ? 32 : 390);
         expect(f.scroll.scrollTop).toBe(0);
       } finally {
         f.dispose();
@@ -767,24 +768,25 @@ describe('scroll range at the fit boundary', () => {
       const card = f.canvas.querySelector<HTMLElement>('[data-user-card="pending"]')!;
       const inset = () => card.getBoundingClientRect().top - f.scroll.getBoundingClientRect().top;
       expect(f.scroll.scrollTop).toBe(0);
-      expect(inset()).toBe(276);
+      expect(inset()).toBe(240);
       let scrolls = 0;
       f.scroll.addEventListener('scroll', () => scrolls++);
-      await movement(f.scroll, () => f.view.setContentPadding({ bottom: 440 }));
+      await movement(f.scroll, () => f.view.setContentPadding({ bottom: 516 }));
       expect(inset()).toBe(8);
       expect(scrolls).toBe(1);
-      await movement(f.scroll, () => f.view.setContentPadding({ top: 12, bottom: 440 }));
+      await movement(f.scroll, () => f.view.setContentPadding({ top: 12, bottom: 516 }));
       expect(inset()).toBe(8);
       expect(scrolls).toBe(2);
       // When the prompt is only partly covered, the pin has an intermediate
       // position too. It must not switch from unpinned to fully pinned in one pixel.
       const full = f.scroll.scrollTop;
-      await movement(f.scroll, () => f.view.setContentPadding({ bottom: 405, top: 0 }));
+      await movement(f.scroll, () => f.view.setContentPadding({ bottom: 481, top: 0 }));
       const partial = f.scroll.scrollTop;
-      const step = await movement(f.scroll, () => f.view.setContentPadding({ bottom: 406 }));
+      const step = await movement(f.scroll, () => f.view.setContentPadding({ bottom: 482 }));
       expect(partial).toBeGreaterThan(0);
       expect(partial).toBeLessThan(full);
-      expect(step).toBeLessThanOrEqual(4);
+      // The step scales inversely with the prompt card height (10px padding in this fork).
+      expect(step).toBeLessThanOrEqual(5);
     } finally {
       f.dispose();
     }

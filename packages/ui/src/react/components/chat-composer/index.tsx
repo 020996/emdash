@@ -205,6 +205,10 @@ export interface ChatComposerProps {
   canSubmit?: boolean;
   /** Hide the submit/stop control for draft-only composer surfaces. */
   showSubmitButton?: boolean;
+  /** Enter-only sending: no send button; Stop shows only while working, and Escape stops. */
+  hideSendButton?: boolean;
+  /** Flat, edge-to-edge strip for a composer docked at the bottom of a pane. */
+  docked?: boolean;
   /** Host-owned serialized editor value. Omit to keep the editor internally managed. */
   value?: string;
   /** Override the idle editor placeholder. Disabled/working placeholders still take precedence. */
@@ -676,6 +680,8 @@ export function ChatComposer({
   isWorking = false,
   canSubmit = true,
   showSubmitButton = true,
+  hideSendButton = false,
+  docked = false,
   value,
   placeholder,
   agentOptions,
@@ -968,7 +974,10 @@ export function ChatComposer({
       : (placeholder ?? 'Send a message, tag @files or use /commands');
 
   return (
-    <div className={cx(styles.composerRoot, composerThemeScope, className)}>
+    <div
+      className={cx(styles.composerRoot, composerThemeScope, className)}
+      data-docked={docked || undefined}
+    >
       {canShowQueuedPrompts && (
         <QueuedPromptsBand
           prompts={queuedPrompts}
@@ -1068,6 +1077,7 @@ export function ChatComposer({
               onInputChange?.(text);
             }}
             onSubmit={shouldHandleSubmitAttempt ? handleSubmit : undefined}
+            onEscape={hideSendButton && isWorking && onStop ? onStop : undefined}
             clearOnSubmit={model ? false : undefined}
             onMentionInsert={onMentionInsert}
             mentionProvider={mentionProvider}
@@ -1339,9 +1349,9 @@ export function ChatComposer({
                 >
                   <Check />
                 </Button>
-              ) : isWorking && !canQueuePrompt ? (
+              ) : isWorking && (!canQueuePrompt || hideSendButton) ? (
                 stopButton
-              ) : (
+              ) : hideSendButton ? null : (
                 <Button
                   variant="primary"
                   size="xs"

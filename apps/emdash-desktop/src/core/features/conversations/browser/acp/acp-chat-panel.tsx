@@ -218,7 +218,6 @@ const ComposerForStore = observer(function ComposerForStore({
   onViewerOpen: (src?: string, alt?: string) => void;
 }) {
   const editorApiRef = useRef<PromptEditorRef | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachments = store.draftAttachments.map(toComposerAttachment);
   const { value: promptLibrary } = usePromptLibrary();
   const disabledReason = projectAvailabilityUi.getLiveActionDisabledReason(store.projectId);
@@ -285,10 +284,6 @@ const ComposerForStore = observer(function ComposerForStore({
     },
     [store]
   );
-
-  const handleAttach = useCallback(() => {
-    fileInputRef.current?.click();
-  }, []);
 
   const addFileMentions = useCallback(
     async (files: File[]) => {
@@ -367,18 +362,6 @@ const ComposerForStore = observer(function ComposerForStore({
       }
     },
     [attachments, store]
-  );
-
-  const handleFileInputChange = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const files = Array.from(e.target.files ?? []);
-      e.target.value = '';
-      if (files.length === 0) return;
-
-      const images = files.filter(shouldUseAcpImageAttachment);
-      await Promise.all([addImageFiles(images), addFileMentions(files)]);
-    },
-    [addFileMentions, addImageFiles]
   );
 
   const workspaceId = useObserver(
@@ -561,7 +544,6 @@ const ComposerForStore = observer(function ComposerForStore({
 
   return createPortal(
     <>
-      <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileInputChange} />
       {!disabledReason && store.loadError && (
         <div className="border-destructive/30 bg-destructive/5 mx-3 mb-1 flex items-center justify-between gap-2 rounded-md border px-2 py-1 text-xs">
           <span className="truncate text-foreground-muted">{store.loadError.message}</span>
@@ -593,6 +575,9 @@ const ComposerForStore = observer(function ComposerForStore({
           onSubmit={handleSubmit}
           onSubmitWhileWorking={store.liveActionsEnabled ? handleSubmit : undefined}
           onStop={a.canCancel ? handleStop : undefined}
+          // Enter sends and files drop in, as in a terminal; Esc stops a running turn.
+          hideSendButton
+          docked={!store.isEmpty}
           permissionRequest={permissionRequest}
           permissionQueueCount={store.permissionQueue.length}
           onResolvePermission={handleResolvePermission}
@@ -630,7 +615,6 @@ const ComposerForStore = observer(function ComposerForStore({
           queryCommands={querySlashItems}
           attachments={attachments}
           onAttachmentsChange={handleAttachmentsChange}
-          onAttach={store.liveActionsEnabled ? handleAttach : undefined}
           onImageFilesDropped={
             store.liveActionsEnabled ? (files) => void addImageFiles(files) : undefined
           }
@@ -868,7 +852,6 @@ export const AcpChatPanel = observer(function AcpChatPanel() {
         composerPlacement={store.isEmpty ? 'center' : 'bottom'}
         contentOverlay
         stickToBottom
-        pinUserMessages
         onReady={handleReady}
         commands={transcriptCommands}
         onAtBottomChange={setAtBottom}

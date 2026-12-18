@@ -28,6 +28,8 @@ export function initSharedChatContext(): ChatContext {
     const config: ChatConfig = {
       ...runtime.DEFAULT_CONFIG,
       fonts: { sans: CHAT_FONT_SANS, mono: CHAT_FONT_MONO },
+      // Inline code is tinted text without a chip (see --chat-code-inline-* in index.css).
+      chips: { ...runtime.DEFAULT_CONFIG.chips, inlineCodePadX: 0 },
     };
     shared = runtime.createChatContext({
       config,

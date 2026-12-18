@@ -22,6 +22,9 @@ export const noticeBand = recipe({
     paddingTop: '0.5rem',
     paddingBottom: '0.5rem',
     fontSize: tokenVars.textXs,
+    selectors: {
+      '[data-docked] &': { borderRadius: 0, borderLeftWidth: 0, borderRightWidth: 0 },
+    },
   },
   variants: {
     variant: {
@@ -101,6 +104,13 @@ export const composerShell = recipe({
       '&:focus-within': {
         borderColor: vars.border1,
       },
+      // Docked: a flat full-bleed strip; only the top line separates it from the transcript.
+      '[data-docked] &': {
+        borderRadius: 0,
+        borderLeftWidth: 0,
+        borderRightWidth: 0,
+        borderBottomWidth: 0,
+      },
     },
   },
   variants: {
@@ -128,6 +138,9 @@ export const attachmentStrip = style({
   paddingLeft: '0.75rem',
   paddingRight: '0.75rem',
   paddingTop: '0.75rem',
+  selectors: {
+    '[data-docked] &': { paddingLeft: '1.5rem', paddingRight: '1.5rem' },
+  },
 });
 
 export const attachmentThumb = style({
@@ -184,6 +197,15 @@ export const editorArea = style({
   paddingRight: '0.75rem',
   paddingTop: '0.75rem',
   paddingBottom: '0.5rem',
+  selectors: {
+    // Line the text up with the transcript column.
+    '[data-docked] &': {
+      paddingLeft: '1.5rem',
+      paddingRight: '1.5rem',
+      paddingTop: '0.875rem',
+      paddingBottom: '0.875rem',
+    },
+  },
 });
 
 // ── Toolbar ───────────────────────────────────────────────────────────────────
@@ -196,12 +218,21 @@ export const toolbar = style({
   paddingRight: '0.5rem',
   paddingTop: '0.25rem',
   paddingBottom: '0.5rem',
+  selectors: {
+    '[data-docked] &': {
+      paddingLeft: '0.875rem',
+      paddingRight: '0.875rem',
+      paddingTop: 0,
+      paddingBottom: '0.5rem',
+    },
+  },
 });
 
 export const toolbarLeft = style({
   display: 'flex',
   alignItems: 'center',
   gap: '0.375rem',
+  flexWrap: 'wrap',
   minHeight: '2rem',
 });
 

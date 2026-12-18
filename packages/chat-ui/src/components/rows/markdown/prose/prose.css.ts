@@ -145,6 +145,8 @@ export const pquoteRail = style({
 export const inlineCodeChip = style({
   borderRadius: '4px',
   background: vars.codeInlineBg,
+  // Hosts may tint inline code instead of (or on top of) the chip background.
+  color: 'var(--chat-code-inline-fg, inherit)',
 });
 
 /** Fallback for unknown mentionKind values. */

@@ -16,6 +16,9 @@ export const band = style({
   backgroundColor: `var(--composer-bg, ${vars.surfaceBaseEmphasis})`,
   color: vars.foreground,
   fontSize: tokenVars.textXs,
+  selectors: {
+    '[data-docked] &': { borderRadius: 0, borderLeftWidth: 0, borderRightWidth: 0 },
+  },
 });
 
 export const bandIcon = style({

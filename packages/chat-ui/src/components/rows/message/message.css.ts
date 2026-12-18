@@ -39,7 +39,13 @@ export const footerRow = style({
   display: 'flex',
   alignItems: 'center',
   position: 'absolute',
-  bottom: 0,
-  left: 0,
+  top: 0,
   right: 0,
+  height: '24px',
+  background: vars.bg,
+  borderRadius: vars.radiusSm,
+  opacity: 0,
+  selectors: {
+    [`${messageGroup}:hover &, &:focus-within`]: { opacity: 1 },
+  },
 });

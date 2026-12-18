@@ -1,5 +1,3 @@
-import { Radio } from '@base-ui/react/radio';
-import { RadioGroup } from '@base-ui/react/radio-group';
 import {
   acceptsProviderValue,
   providerChoiceItems,
@@ -12,7 +10,6 @@ import {
   Combobox,
   Popover,
   Select,
-  Switch,
   Toggle,
   ToggleGroup,
   Tooltip,
@@ -27,10 +24,8 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { cn } from '@core/primitives/styling/browser/cn';
 
 type SelectOption = Extract<ProviderConfigOption, { type: 'select' }>;
-type BooleanOption = Extract<ProviderConfigOption, { type: 'boolean' }>;
 type Choice = ReturnType<typeof providerChoices>[number];
 
 type ChangeOption = (id: string, value: string | boolean) => void;
@@ -47,18 +42,6 @@ function isOnOffOption(option: ProviderConfigOption) {
   if (option.type !== 'select') return false;
   const choices = providerChoices(option);
   return choices.length === 2 && choices.every(({ value }) => value === 'on' || value === 'off');
-}
-
-function speedTrait(option: ProviderConfigOption, value: string | boolean | undefined) {
-  const choice = providerChoices(option).find((item) => item.value === value);
-  const labels = choice ? [choice.name, choice.value] : [];
-  if (value === true || value === 'on') labels.push(option.name, option.id);
-  const speeds = labels.map((label) => label.toLowerCase().replace(/[-_\s]/g, ''));
-  if (speeds.includes('ultrafast') || speeds.includes('ultrafastmode'))
-    return { marks: 2, label: 'Ultrafast' };
-  if (speeds.includes('fast') || speeds.includes('fastmode')) return { marks: 1, label: 'Fast' };
-  if (value === true || value === 'on') return { marks: 1, label: option.name };
-  return { marks: 0, label: value !== 'off' ? choice?.name : undefined };
 }
 
 function effortName(choice: Choice) {
@@ -202,53 +185,6 @@ function ModelChoices({
   );
 }
 
-function EffortChoices({
-  option,
-  value,
-  onChange,
-}: {
-  option: SelectOption;
-  value?: string | boolean;
-  onChange?: ChangeOption;
-}) {
-  return (
-    <RadioGroup
-      className="px-2.5 @min-[25rem]:pl-2"
-      aria-label={option.name}
-      aria-description={option.description ?? undefined}
-      value={typeof value === 'string' ? value : null}
-      disabled={!onChange}
-      onValueChange={(next) => {
-        if (typeof next === 'string') onChange?.(option.id, next);
-      }}
-    >
-      {renderChoices(
-        option,
-        (choice) => (
-          <Radio.Root
-            key={choice.value}
-            value={choice.value}
-            nativeButton
-            render={<Button variant="ghost" size="sm" className="w-full justify-between px-2" />}
-            {...choiceDescription(choice)}
-          >
-            <span className="min-w-0 flex-1 truncate text-left text-foreground">
-              {effortName(choice)}
-            </span>
-            {choice.value === value && <SelectionCheck />}
-          </Radio.Root>
-        ),
-        (id, name, children) => (
-          <div key={id} role="group" aria-label={name}>
-            <div className="px-2 py-1 text-xs text-foreground-muted">{name}</div>
-            {children}
-          </div>
-        )
-      )}
-    </RadioGroup>
-  );
-}
-
 function OptionHint({
   option,
   disabled,
@@ -347,47 +283,23 @@ function FooterToggle({
   );
 }
 
-function OptionSwitch({
-  option,
-  value,
-  onChange,
-}: {
-  option: BooleanOption;
-  value?: string | boolean;
-  onChange?: ChangeOption;
-}) {
-  const labelId = useId();
-  return (
-    <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
-      <span id={labelId}>{option.name}</span>
-      <OptionHint option={option} disabled={!onChange}>
-        <Switch
-          aria-labelledby={labelId}
-          aria-description={option.description ?? undefined}
-          size="sm"
-          checked={value === true}
-          disabled={!onChange}
-          onCheckedChange={(checked) => onChange?.(option.id, checked)}
-        />
-      </OptionHint>
-    </div>
-  );
-}
-
 function OptionSelect({
   option,
   value,
   onChange,
   access = false,
+  inline = access,
 }: {
   option: SelectOption;
   value?: string | boolean;
   onChange?: ChangeOption;
   access?: boolean;
+  /** Toolbar trigger ("Name: Value" with a down chevron) instead of a popover row. */
+  inline?: boolean;
 }) {
   const choices = providerChoices(option);
   const selected = choices.find((choice) => choice.value === value);
-  const Chevron = access ? ChevronDown : ChevronRight;
+  const Chevron = inline ? ChevronDown : ChevronRight;
   return (
     <Select.Root
       value={selected?.value ?? null}
@@ -402,9 +314,8 @@ function OptionSelect({
         className="max-w-full"
         style={{
           minWidth: 0,
-          width: access ? undefined : '100%',
-          height: access ? undefined : 'auto',
-          marginInlineStart: access ? 'auto' : undefined,
+          width: inline ? undefined : '100%',
+          height: inline ? undefined : 'auto',
         }}
         aria-label={access ? 'Access mode' : option.name}
         aria-description={option.description ?? undefined}
@@ -417,6 +328,13 @@ function OptionSelect({
               <span className="truncate">{selected?.name ?? 'Access'}</span>
             </Select.Value>
           </>
+        ) : inline ? (
+          <Select.Value className="min-w-0">
+            <span className="truncate">
+              <span className="text-foreground-muted">{option.name}: </span>
+              {selected ? effortName(selected) : 'Choose'}
+            </span>
+          </Select.Value>
         ) : (
           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 py-1">
             <span className="max-w-full truncate text-foreground-muted">{option.name}</span>
@@ -434,10 +352,10 @@ function OptionSelect({
         />
       </Select.Trigger>
       <Select.Content
-        side={access ? 'top' : 'right'}
+        side={inline ? 'top' : 'right'}
         align={access ? 'end' : 'start'}
         collisionAvoidance={
-          access ? undefined : { side: 'flip', align: 'shift', fallbackAxisSide: 'end' }
+          inline ? undefined : { side: 'flip', align: 'shift', fallbackAxisSide: 'end' }
         }
         width="content"
       >
@@ -538,129 +456,89 @@ export function AcpModelPicker({
   const selectedChoice = (option: SelectOption | undefined) =>
     option && providerChoices(option).find((choice) => choice.value === valueOf(option));
   const selectedModel = selectedChoice(model);
-  const effortChoice = selectedChoice(effort);
-  const selectedEffort = effortChoice && effortName(effortChoice);
-  const triggerLabel = selectedModel?.name ?? selectedEffort ?? 'Model settings';
-  const ultracodeValue = ultracode && valueOf(ultracode);
-  const ultracodeActive = ultracodeValue === true || ultracodeValue === 'on';
   const controlProps = <T extends ProviderConfigOption>(option: T) => ({
     option,
     value: valueOf(option),
     onChange,
   });
-  const speedTraits = speeds.map((speed) => speedTrait(speed, valueOf(speed)));
-  const marks = Math.max(0, ...speedTraits.map(({ marks }) => marks));
-  const hasSettings = Boolean(effort || additional.length);
-  const hasFooter = Boolean(ultracode || access || speeds.length);
-  const activeTraits = [
-    providerName,
-    ...speedTraits.map(({ label }) => label),
-    ultracodeActive ? 'Ultracode' : undefined,
-  ]
-    .filter(Boolean)
-    .join(', ');
-  const columns = model && hasSettings;
 
+  const toggles = (
+    <>
+      {speeds.map((option) =>
+        option.type === 'boolean' || isOnOffOption(option) ? (
+          <FooterToggle
+            key={option.id}
+            {...controlProps(option)}
+            icon={<Zap aria-hidden="true" />}
+          />
+        ) : (
+          <SpeedChoices key={option.id} {...controlProps(option)} />
+        )
+      )}
+      {ultracode && (
+        <FooterToggle {...controlProps(ultracode)} icon={<Workflow aria-hidden="true" />} />
+      )}
+    </>
+  );
+
+  // ponytail: this fork keeps every select on the toolbar; the model list and the
+  // on/off toggles (Fast, Ultracode) stay in the popover.
   return (
-    <Popover.Root>
-      <Popover.Trigger
-        render={<Button variant="ghost" size="xs" className="max-w-56" />}
-        aria-description={activeTraits || undefined}
-        title={[providerName, triggerLabel].filter(Boolean).join(' · ')}
-      >
-        {icon}
-        <span className="min-w-0 truncate">{triggerLabel}</span>
-        {selectedModel && selectedEffort && (
-          <span className="shrink-0 text-foreground-muted">{selectedEffort}</span>
-        )}
-        {marks > 0 && (
-          <span aria-hidden="true" className="flex shrink-0 items-center text-foreground-muted">
-            <Zap size={11} className="size-[11px]" fill="currentColor" />
-            {marks === 2 && <Zap size={11} className="-ml-0.5 size-[11px]" fill="currentColor" />}
-          </span>
-        )}
-        {ultracodeActive && (
-          <Workflow size={11} className="shrink-0 text-foreground-muted" aria-hidden="true" />
-        )}
-      </Popover.Trigger>
-      <Popover.Content
-        side="top"
-        align="start"
-        aria-label="Model settings"
-        initialFocus={model ? searchRef : undefined}
-        style={{
-          width: `min(${columns ? '32rem' : '19rem'}, var(--available-width))`,
-          maxHeight: 'var(--available-height)',
-          gap: 0,
-          padding: 0,
-        }}
-      >
-        <div className="@container min-h-0 overflow-y-auto">
-          <div
-            className={
-              columns
-                ? 'grid gap-y-1 @min-[25rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]'
-                : undefined
-            }
+    <>
+      {model && (
+        <Popover.Root>
+          <Popover.Trigger
+            render={<Button variant="ghost" size="xs" className="max-w-56" />}
+            aria-description={providerName}
+            title={[providerName, selectedModel?.name].filter(Boolean).join(' · ')}
           >
-            {model && (
-              <div className="min-w-0 px-1.5 pt-1.5 pb-1">
-                <ModelChoices
-                  option={model}
-                  selected={selectedModel}
-                  onChange={onChange}
-                  inputRef={searchRef}
-                />
+            {icon}
+            <span className="min-w-0 truncate">{selectedModel?.name ?? 'Model'}</span>
+            <ChevronDown aria-hidden="true" className="size-3 shrink-0 text-foreground-muted" />
+          </Popover.Trigger>
+          <Popover.Content
+            side="top"
+            align="start"
+            aria-label="Model settings"
+            initialFocus={searchRef}
+            style={{
+              width: 'min(19rem, var(--available-width))',
+              maxHeight: 'var(--available-height)',
+              gap: 0,
+              padding: 0,
+            }}
+          >
+            <div className="min-h-0 overflow-y-auto px-1.5 pt-1.5 pb-1">
+              <ModelChoices
+                option={model}
+                selected={selectedModel}
+                onChange={onChange}
+                inputRef={searchRef}
+              />
+            </div>
+            {(speeds.length > 0 || ultracode) && (
+              <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-(--em-border-subtle) px-1.5 pt-1 pb-1.5">
+                {toggles}
               </div>
             )}
-            {hasSettings && (
-              <div className="flex min-w-0 flex-col gap-1 pt-1.5 pb-1 @min-[25rem]:border-l @min-[25rem]:border-(--em-border-subtle)">
-                {effort && <EffortChoices {...controlProps(effort)} />}
-                {additional.length > 0 && (
-                  <div
-                    className={cn(
-                      'px-2.5 @min-[25rem]:pl-2',
-                      effort && 'border-t border-(--em-border-subtle) pt-1'
-                    )}
-                  >
-                    {additional.map((option) =>
-                      option.type === 'boolean' ? (
-                        <OptionSwitch key={option.id} {...controlProps(option)} />
-                      ) : (
-                        <OptionSelect key={option.id} {...controlProps(option)} />
-                      )
-                    )}
-                  </div>
-                )}
+            {!onChange && (
+              <div className="px-2 py-1 text-xs text-foreground-muted">
+                Session settings are read-only.
               </div>
             )}
-          </div>
-        </div>
-        {hasFooter && (
-          <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-(--em-border-subtle) px-1.5 pt-1 pb-1.5">
-            {speeds.map((option) =>
-              option.type === 'boolean' || isOnOffOption(option) ? (
-                <FooterToggle
-                  key={option.id}
-                  {...controlProps(option)}
-                  icon={<Zap aria-hidden="true" />}
-                />
-              ) : (
-                <SpeedChoices key={option.id} {...controlProps(option)} />
-              )
-            )}
-            {ultracode && (
-              <FooterToggle {...controlProps(ultracode)} icon={<Workflow aria-hidden="true" />} />
-            )}
-            {access && <OptionSelect {...controlProps(access)} access />}
-          </div>
-        )}
-        {!onChange && (
-          <div className="px-2 py-1 text-xs text-foreground-muted">
-            Session settings are read-only.
-          </div>
-        )}
-      </Popover.Content>
-    </Popover.Root>
+          </Popover.Content>
+        </Popover.Root>
+      )}
+      {!model && toggles}
+      {effort && <OptionSelect {...controlProps(effort)} inline />}
+      {access && <OptionSelect {...controlProps(access)} access />}
+      {additional.map((option) =>
+        option.type === 'boolean' ? (
+          <FooterToggle key={option.id} {...controlProps(option)} icon={null} />
+        ) : (
+          <OptionSelect key={option.id} {...controlProps(option)} inline />
+        )
+      )}
+    </>
   );
 }

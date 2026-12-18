@@ -9,15 +9,16 @@
 import { style } from '@vanilla-extract/css';
 import { vars } from './styles/theme.css';
 
-/** Max-width of the centered content column — matches user message cards. */
-const CONTAINER_WIDTH = '42rem';
+/** Max-width of the content column — matches user message cards. */
+// ponytail: this fork fills the pane edge to edge; set a rem value to re-center a capped column.
+const CONTAINER_WIDTH = 'none';
 
 /**
  * Horizontal gutter applied to the scroll container, pinned overlay, and
  * composer slot so the centered content column keeps breathing room from the
  * viewport edge once the viewport is narrower than CONTAINER_WIDTH.
  */
-const CONTENT_GUTTER = '16px';
+const CONTENT_GUTTER = '8px';
 
 /** Outer clip container — clips the pinned overlay during scroll handoff. */
 export const outerClip = style({
@@ -135,10 +136,7 @@ export const composerSlotClass = style({
   right: 0,
   width: '100%',
   zIndex: 20,
-  // Match the scroll container gutter so the composer column aligns with the
-  // message column when the viewport is narrower than CONTAINER_WIDTH.
-  paddingLeft: CONTENT_GUTTER,
-  paddingRight: CONTENT_GUTTER,
+  // ponytail: no gutter in this fork; the docked composer is a full-bleed strip like a terminal prompt.
 });
 
 /**
@@ -155,8 +153,8 @@ export const composerSlotCenteredClass = style({
   alignItems: 'center',
   justifyContent: 'center',
   width: '100%',
-  paddingLeft: CONTENT_GUTTER,
-  paddingRight: CONTENT_GUTTER,
+  paddingLeft: '24px',
+  paddingRight: '24px',
   pointerEvents: 'none',
 });
 
@@ -188,8 +186,8 @@ export const heroSlotHiddenClass = style({
 /**
  * Inner centering wrapper inside the composer slot — constrains the composer
  * to the same max-width as the content column so it aligns with user message
- * cards. Carries the blurred backdrop and 8px bottom gap so the blur only
- * covers the content area, leaving the scrollbar track unobscured.
+ * cards. No backdrop of its own: a square one shows behind the composer's
+ * rounded corners, and the composer is already opaque.
  * This is the element exposed as `view.composerSlot` (portal target).
  */
 export const composerSlotInnerClass = style({
@@ -197,13 +195,9 @@ export const composerSlotInnerClass = style({
   marginRight: 'auto',
   width: '100%',
   maxWidth: CONTAINER_WIDTH,
-  paddingBottom: '8px',
+  // ponytail: this fork seats the composer flush on the bottom bar (upstream leaves an 8px gap).
+  paddingBottom: 0,
   pointerEvents: 'auto',
-});
-
-export const composerSlotInnerBottomClass = style({
-  background: `color-mix(in srgb, ${vars.bg} 80%, transparent)`,
-  backdropFilter: 'blur(8px)',
 });
 
 export const composerSlotInnerCenteredClass = style({

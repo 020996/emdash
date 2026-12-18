@@ -131,7 +131,6 @@ function AssistantRender(props: { data: DisplayMessage; ctx: RenderCtx; vars: Me
       <Show when={props.data.role === 'assistant'}>
         <div
           class={footerRow}
-          style={{ height: `${props.vars.footerH}px` }}
           aria-hidden={props.data.streaming ? 'true' : undefined}
         >
           <Show when={!props.data.streaming}>
@@ -161,11 +160,13 @@ export const messageUnitDef = defineUnit<ChatMessage, MessageVars>({
     cardBorder: 1,
     collapsedMaxH: 120,
     expandedMaxH: 360,
-    userCardPadX: 16,
-    userCardPadY: 16,
+    userCardPadX: 12,
+    userCardPadY: 10,
     attachThumb: 32,
     attachGap: 8,
-    footerH: 24,
+    // ponytail: this fork floats the hover-only Copy button over the message's top-right corner
+    // instead of reserving a 24px row under every reply.
+    footerH: 0,
   },
 
   estimate(item, ctx, vars): number {
