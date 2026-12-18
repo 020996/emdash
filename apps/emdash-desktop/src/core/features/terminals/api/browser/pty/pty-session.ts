@@ -4,6 +4,10 @@ import {
   FrontendPty,
   type FrontendPtyConnector,
 } from '@core/features/terminals/api/browser/pty/pty';
+import {
+  logIfSlow,
+  logKeyWhileNotReady,
+} from '@core/features/terminals/api/browser/pty/typing-diagnostics';
 
 export type PtySessionStatus = 'disconnected' | 'connecting' | 'ready';
 
@@ -213,6 +217,7 @@ export class PtySession {
   private reconcile(): Promise<void> {
     if (this.connectPromise) return this.connectPromise;
     const lifetime = this.lifetime;
+    const startedAt = performance.now();
     this.status = 'connecting';
     // Create the terminal before the session can take input, so the pane can mount it while
     // starting or re-attaching.
@@ -243,6 +248,7 @@ export class PtySession {
               runInAction(() => {
                 this.status = 'ready';
               });
+              logIfSlow('terminal connect', startedAt, { sessionId: this.sessionId });
             }
             return;
           } catch (error) {
@@ -256,6 +262,7 @@ export class PtySession {
         if (this.connectPromise !== promise) return;
         this.connectPromise = null;
         if (current() && this.status !== 'ready') {
+          logIfSlow('failed terminal connect', startedAt, { sessionId: this.sessionId });
           runInAction(() => {
             this.status = 'disconnected';
           });
@@ -284,6 +291,9 @@ export class PtySession {
             this.droppedInput.dropped(data);
           }
           return;
+        }
+        if (this.status !== 'ready' || !this.canConnect()) {
+          logKeyWhileNotReady({ sessionId: this.sessionId, status: this.status });
         }
         const now = this.now();
         const inRefusedBurst = this.isInRefusedBurst(now);

@@ -20,6 +20,7 @@ import {
   HELD_INPUT_MAX_CHARS,
   PtySession,
 } from '@core/features/terminals/api/browser/pty/pty-session';
+import { logIfSlow } from '@core/features/terminals/api/browser/pty/typing-diagnostics';
 import { createXtermLogSink } from '@core/features/terminals/api/browser/pty/xterm-log-sink';
 import { type AgentStatus, type NotificationType } from '@core/primitives/agents/api';
 import { Resource } from '@core/primitives/async-resource/browser/resource';
@@ -661,7 +662,10 @@ export function createTuiAgentsConnector(
         if (sentGeneration === undefined) return;
         const runtime = await client();
         if (generation() !== sentGeneration) return;
-        return runtime.tui.sendInput({ conversationId, data });
+        const startedAt = performance.now();
+        const result = await runtime.tui.sendInput({ conversationId, data });
+        logIfSlow('sending agent keys', startedAt, { conversationId });
+        return result;
       });
     },
     flushInput() {

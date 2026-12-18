@@ -205,6 +205,28 @@ describe('workspace registry contract', () => {
     expect(subCreated).toMatchObject({ success: true, data: { kind: 'directory' } });
   });
 
+  it('promotes a directory registered before `git init` so worktrees can be created', async () => {
+    const plain = path.join(root, 'later-repo');
+    await fs.mkdir(plain);
+    await wire.client.createWorkspace({ workspaceId: 'ws-later', path: plain });
+    git(plain, 'init', '--initial-branch=main');
+    await fs.writeFile(path.join(plain, 'README.md'), '# later\n');
+    git(plain, 'add', '.');
+    git(plain, 'commit', '-m', 'initial');
+
+    const replay = await wire.client.createWorkspace({ workspaceId: 'ws-later', path: plain });
+    expect(replay).toMatchObject({ success: true, data: { kind: 'repository' } });
+    const created = await wire.client.createWorktree({
+      workspaceId: 'wt-later',
+      repositoryId: 'ws-later',
+      path: path.join(root, 'later-worktree'),
+      branch: 'later-worktree',
+      baseRef: 'main',
+      preservePatterns: [],
+    });
+    expect(created.success).toBe(true);
+  });
+
   it.each(['config', 'gitfile'] as const)(
     'does not register a repository with broken %s',
     async (kind) => {

@@ -14,6 +14,7 @@ import { monacoBootstrap } from '@core/features/editor/browser/monaco/monaco-boo
 import { getProjectManagerStore } from '@core/features/projects/api/browser/stores/project-selectors';
 import { prefetchAppSettingsKey } from '@core/features/settings/api/browser/use-app-settings-key';
 import { initSoundPlayer, soundPlayer } from '@core/features/settings/browser/sound-player';
+import { installTypingDiagnostics } from '@core/features/terminals/api/browser/pty/typing-diagnostics';
 import { getSidebarStore } from '@core/features/workbench/contributions/browser/app-stores';
 import { workbenchSidebarMemento } from '@core/features/workbench/contributions/mementos';
 import { appStoreContributions } from '@core/manifests/browser/app-scoped-stores';
@@ -77,6 +78,7 @@ async function bootstrap() {
   // Shared packages (Wire replicas, live models) log through the shared root logger; point it at
   // the renderer sink before anything can create them.
   installRendererRootLogger();
+  installTypingDiagnostics();
   bootMark('bootstrap-start');
   // The static splash from index.html is already painted; wire its watchdog
   // escape hatch before anything that could block.

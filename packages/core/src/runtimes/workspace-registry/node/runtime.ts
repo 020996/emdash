@@ -1182,7 +1182,7 @@ export class WorkspaceRegistryRuntime {
     if (existing) {
       if (this.store.pathsEqual(existing.path, canonical)) {
         // Idempotent replay: same id, same path — no-op success.
-        return ok(this.toWire(existing));
+        return ok(this.toWire(await this.promoteIfNowRepository(existing)));
       }
       return err({
         type: 'immutable-field-mismatch',
@@ -1194,7 +1194,7 @@ export class WorkspaceRegistryRuntime {
     const byPath = this.store.getByPath(canonical);
     if (byPath) {
       // The Host owns path identity: a second desktop consumes the canonical record.
-      return ok(this.toWire(byPath));
+      return ok(this.toWire(await this.promoteIfNowRepository(byPath)));
     }
 
     const inspection = await this.inspector(canonical);
@@ -1967,6 +1967,17 @@ export class WorkspaceRegistryRuntime {
       }),
       { deferPublish: this.scanPublishBatchDepth > 0 }
     );
+  }
+
+  /** A directory registered before `git init` is a repository now, which worktrees require. */
+  private async promoteIfNowRepository(
+    record: DurableWorkspaceRecord
+  ): Promise<DurableWorkspaceRecord> {
+    if (record.kind !== 'directory') return record;
+    const inspection = await this.inspector(record.path);
+    if (inspection.kind !== 'repository') return record;
+    this.saveRecord({ ...record, kind: 'repository' }, this.clock.now());
+    return this.store.get(record.id) ?? record;
   }
 
   /** Persists a scan result, stamping observation time and bumping updatedAt on change. */

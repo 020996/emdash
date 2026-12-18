@@ -21,6 +21,7 @@ import {
   HELD_INPUT_MAX_CHARS,
   PtySession,
 } from '@core/features/terminals/api/browser/pty/pty-session';
+import { logIfSlow } from '@core/features/terminals/api/browser/pty/typing-diagnostics';
 import { createXtermLogSink } from '@core/features/terminals/api/browser/pty/xterm-log-sink';
 import { Resource } from '@core/primitives/async-resource/browser/resource';
 import { log } from '@core/primitives/logging/browser/logger';
@@ -429,7 +430,10 @@ function createTerminalsConnector(
         if (sentGeneration === undefined) return;
         const [terminalsRuntime, terminalKey] = await Promise.all([runtime(), key()]);
         if (generation() !== sentGeneration) return;
-        return terminalsRuntime.sendInput({ ...terminalKey, data });
+        const startedAt = performance.now();
+        const result = await terminalsRuntime.sendInput({ ...terminalKey, data });
+        logIfSlow('sending terminal keys', startedAt, { terminalId: terminalKey.terminalId });
+        return result;
       });
     },
     flushInput() {
