@@ -18,7 +18,12 @@ export const band = style({
   color: vars.foreground,
   fontSize: tokenVars.textXs,
   selectors: {
-    '[data-docked] &': { borderRadius: 0, borderLeftWidth: 0, borderRightWidth: 0 },
+    '[data-docked] &': {
+      borderRadius: 0,
+      borderLeftWidth: 0,
+      borderRightWidth: 0,
+      backgroundColor: `var(--composer-bg, ${vars.surfaceBaseEmphasis})`,
+    },
   },
 });
 
