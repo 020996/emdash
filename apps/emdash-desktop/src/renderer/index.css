@@ -1753,6 +1753,10 @@
 .em-transparent .em-sticky-cover {
   background-color: var(--glass-src-surface-base);
 }
+/* The docked composer's permission and queued-prompt bands sit over the transcript too. */
+.em-transparent [data-docked] {
+  --composer-bg: var(--glass-src-surface-base);
+}
 
 /* Popups (menus, comboboxes, popovers) portal out as .surface-elevated; they take the canvas
    color too, so every floating panel matches the app instead of a grey slab. */
