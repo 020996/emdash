@@ -1,13 +1,16 @@
-import { parse as parseTOML } from 'smol-toml';
+import { parse as parseTOML, stringify as stringifyTOML } from 'smol-toml';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PluginFs } from '#primitives/plugin-fs/api';
 import {
   ampMcpAdapter,
   bobMcpAdapter,
   codexMcpAdapter,
+  copilotMcpAdapter,
   createMcpAdapter,
   crushMcpAdapter,
+  cursorMcpAdapter,
   droidMcpAdapter,
+  geminiMcpAdapter,
   grokMcpAdapter,
   mimocodeMcpAdapter,
   opencodeMcpAdapter,
@@ -43,6 +46,31 @@ function jsonFile(data: unknown): string {
 
 // ── createMcpAdapter (single path) ──────────────────────────────────────────
 
+describe('createMcpAdapter name precedence', () => {
+  it('uses the outer config key when a custom fromNative spreads raw after name', async () => {
+    const adapter = createMcpAdapter({
+      configPath: '.test/mcp.json',
+      format: 'json',
+      serversKey: 'mcpServers',
+      toNative: (server) => {
+        const { name: _name, ...rest } = server;
+        return rest;
+      },
+      fromNative: (name, raw) => ({ name, ...raw }),
+    });
+    const fs = createMemoryFs({
+      '.test/mcp.json': jsonFile({
+        mcpServers: { local: { name: 'docs', command: 'node' }, docs: { url: 'old' } },
+      }),
+    });
+
+    await expect(adapter.readServers(fs)).resolves.toEqual([
+      { name: 'local', command: 'node' },
+      { name: 'docs', url: 'old' },
+    ]);
+  });
+});
+
 describe('createMcpAdapter (single path)', () => {
   const adapter = passthroughMcpAdapter('.test/mcp.json');
 
@@ -59,6 +87,64 @@ describe('createMcpAdapter (single path)', () => {
     expect(result).toHaveLength(1);
     expect(result[0].name).toBe('s1');
     expect(result[0].command).toBe('npx');
+  });
+
+  it.each([
+    ['an array at the root', '[{"theme":"dark"}]'],
+    ['an array of servers', '{"mcpServers":[{"command":"keep"}]}'],
+    ['a string instead of a server map', '{"mcpServers":"keep"}'],
+  ])('refuses to overwrite a config with %s', async (_, content) => {
+    const fs = createMemoryFs({ '.test/mcp.json': content });
+
+    expect(await adapter.readServers(fs)).toEqual([]);
+    await expect(adapter.writeServers(fs, [{ name: 'docs', command: 'node' }])).rejects.toThrow(
+      /expected an object/i
+    );
+    expect(await fs.read('.test/mcp.json')).toBe(content);
+  });
+
+  it('lists valid siblings but refuses to replace a map containing a malformed entry', async () => {
+    const cursor = cursorMcpAdapter('.test/mcp.json');
+    const content = jsonFile({ mcpServers: { broken: null, keep: { command: 'node' } } });
+    const fs = createMemoryFs({ '.test/mcp.json': content });
+
+    const servers = await cursor.readServers(fs);
+    expect(servers).toEqual([{ name: 'keep', command: 'node' }]);
+    await expect(
+      cursor.writeServers(fs, [...servers, { name: 'new', command: 'npx' }])
+    ).rejects.toThrow(/expected an object/i);
+    expect(await fs.read('.test/mcp.json')).toBe(content);
+  });
+
+  it.each(['["keep"]', '1979-05-27'])(
+    'refuses to overwrite a non-table TOML server entry (%s)',
+    async (value) => {
+      const codex = codexMcpAdapter('.test/config.toml');
+      const content = `[mcp_servers]\nbroken = ${value}\n`;
+      const fs = createMemoryFs({ '.test/config.toml': content });
+
+      await expect(codex.writeServers(fs, [{ name: 'new', command: 'node' }])).rejects.toThrow(
+        /expected an object/i
+      );
+      expect(await fs.read('.test/config.toml')).toBe(content);
+    }
+  );
+
+  it('preserves an array in the middle of a server key path', async () => {
+    const nested = createMcpAdapter({
+      configPath: '.test/mcp.json',
+      format: 'json',
+      serversKey: 'settings.mcpServers',
+      toNative: ({ name: _name, ...rest }) => rest,
+      fromNative: (name, raw) => ({ name, ...raw }),
+    });
+    const content = '{"settings":["keep"]}';
+    const fs = createMemoryFs({ '.test/mcp.json': content });
+
+    await expect(nested.writeServers(fs, [{ name: 'docs', command: 'node' }])).rejects.toThrow(
+      /expected an object/i
+    );
+    expect(await fs.read('.test/mcp.json')).toBe(content);
   });
 
   it('writeServers preserves unrelated top-level keys', async () => {
@@ -107,6 +193,60 @@ describe('createMcpAdapter (single path)', () => {
     const result = await adapter.readServers(fs);
     expect(result.map((r) => r.name)).toEqual(['keep']);
   });
+});
+
+describe('built-in adapters preserve outer server keys', () => {
+  const cases = [
+    ['passthrough', passthroughMcpAdapter('passthrough.json'), 'json', 'mcpServers'],
+    ['cursor', cursorMcpAdapter('cursor.json'), 'json', 'mcpServers'],
+    ['bob', bobMcpAdapter('bob.json'), 'json', 'mcpServers'],
+    ['codex', codexMcpAdapter('codex.toml'), 'toml', 'mcp_servers'],
+    ['grok', grokMcpAdapter('grok.toml'), 'toml', 'mcp_servers'],
+    ['gemini', geminiMcpAdapter('gemini.json'), 'json', 'mcpServers'],
+    ['opencode', opencodeMcpAdapter('opencode.json', []), 'json', 'mcp'],
+    ['copilot', copilotMcpAdapter('copilot.json', []), 'json', 'mcpServers'],
+    ['amp', ampMcpAdapter('amp.json', []), 'json', 'amp.mcpServers'],
+    ['crush', crushMcpAdapter('crush.json'), 'json', 'mcp'],
+  ] as const;
+
+  it.each(cases)(
+    '%s keeps colliding native name values separate',
+    async (_id, adapter, format, key) => {
+      const native = {
+        local: { command: 'node', name: 'docs' },
+        docs: { url: 'https://old.example/mcp', name: '' },
+        empty: { command: 'node-empty', name: 123 },
+        numeric: { command: 'node-numeric', name: 'docs' },
+      } as Record<string, Record<string, unknown>>;
+      if (_id === 'opencode') {
+        native.local = { type: 'local', command: ['node'], name: 'docs' };
+        native.docs = { type: 'remote', url: 'https://old.example/mcp', name: '' };
+      } else if (_id === 'gemini') {
+        native.docs = { httpUrl: 'https://old.example/mcp', name: '' };
+      } else if (_id === 'codex' || _id === 'grok') {
+        native.docs = { url: 'https://old.example/mcp', name: '' };
+      }
+      const parsed = { [key]: native };
+      const content = format === 'json' ? jsonFile(parsed) : stringifyTOML(parsed);
+      const fs = createMemoryFs({ [`${_id}.${format === 'json' ? 'json' : 'toml'}`]: content });
+
+      const servers = await adapter.readServers(fs);
+      expect(servers.map((server) => server.name)).toEqual(['local', 'docs', 'empty', 'numeric']);
+      const edited = servers.map((server) =>
+        server.name === 'docs' ? { ...server, url: 'https://new.example/mcp' } : server
+      );
+      await adapter.writeServers(fs, edited);
+      const reread = await adapter.readServers(fs);
+      expect(reread.map((server) => server.name)).toEqual(['local', 'docs', 'empty', 'numeric']);
+      expect(reread.find((server) => server.name === 'docs')?.url).toBe('https://new.example/mcp');
+      if (_id === 'bob') {
+        const output = JSON.parse((await fs.read('bob.json'))!) as Record<string, unknown>;
+        expect((output.mcpServers as Record<string, Record<string, unknown>>).local.name).toBe(
+          'docs'
+        );
+      }
+    }
+  );
 });
 
 // ── legacyReadPaths: merge semantics ────────────────────────────────────────
@@ -158,6 +298,33 @@ describe('createMcpAdapter with legacyReadPaths', () => {
     const legacyContent = await fs.read('.legacy/mcp.json');
     const legacyParsed = JSON.parse(legacyContent!) as Record<string, unknown>;
     expect((legacyParsed.mcpServers as Record<string, unknown>).gone).toBeUndefined();
+  });
+
+  it.each(['.canonical/mcp.json', '.legacy/mcp.json'])(
+    'reports a failed write when removing a server from %s',
+    async (path) => {
+      const content = jsonFile({ mcpServers: { docs: { command: 'docs' } } });
+      const fs = createMemoryFs({ [path]: content });
+      const failure = new Error('read-only filesystem');
+      fs.write = async () => {
+        throw failure;
+      };
+
+      await expect(adapter.removeServer(fs, 'docs')).rejects.toBe(failure);
+      expect(await fs.read(path)).toBe(content);
+    }
+  );
+
+  it('still skips malformed legacy data when removing a server', async () => {
+    const fs = createMemoryFs({
+      '.canonical/mcp.json': jsonFile({ mcpServers: { docs: { command: 'docs' } } }),
+      '.legacy/mcp.json': '{',
+    });
+
+    await adapter.removeServer(fs, 'docs');
+
+    expect(await adapter.readServers(fs)).toEqual([]);
+    expect(await fs.read('.legacy/mcp.json')).toBe('{');
   });
 
   it('removeServer is a no-op if server does not exist in either path', async () => {
@@ -229,6 +396,22 @@ describe('createMcpAdapter with multiple legacyReadPaths', () => {
       const parsed = JSON.parse(content) as Record<string, unknown>;
       expect((parsed.mcpServers as Record<string, unknown>).gone).toBeUndefined();
     }
+  });
+});
+
+// ── Passthrough adapter ─────────────────────────────────────────────────────
+
+describe('passthroughMcpAdapter', () => {
+  it('leaves out an oauth: false opt-out, which Claude rejects', async () => {
+    const adapter = passthroughMcpAdapter('.claude.json');
+    const fs = createMemoryFs();
+
+    await adapter.writeServers(fs, [
+      { name: 'docs', type: 'http', url: 'https://example.com/mcp', oauth: false },
+    ]);
+
+    const parsed = JSON.parse((await fs.read('.claude.json'))!) as Record<string, unknown>;
+    expect(parsed.mcpServers).toEqual({ docs: { type: 'http', url: 'https://example.com/mcp' } });
   });
 });
 
@@ -477,6 +660,24 @@ describe('codexMcpAdapter', () => {
     expect(servers.docs.transport).toBeUndefined();
     expect(servers.docs.headers).toBeUndefined();
     expect(servers.docs.http_headers).toEqual({ Authorization: 'Bearer token' });
+  });
+
+  it('leaves out an oauth: false opt-out, which Codex cannot parse', async () => {
+    const fs = createMemoryFs();
+
+    await adapter.writeServers(fs, [
+      {
+        name: 'docs',
+        transport: 'http',
+        type: 'http',
+        url: 'https://example.com/mcp',
+        oauth: false,
+      },
+    ]);
+
+    const parsed = parseTOML((await fs.read('.codex/config.toml'))!) as Record<string, unknown>;
+    const servers = parsed.mcp_servers as Record<string, Record<string, unknown>>;
+    expect(servers.docs).toEqual({ url: 'https://example.com/mcp' });
   });
 
   it('reads Codex HTTP headers into the canonical headers field', async () => {

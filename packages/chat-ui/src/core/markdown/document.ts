@@ -29,6 +29,7 @@ export type InlineText = {
 export type InlineCode = {
   kind: 'code';
   text: string;
+  href?: string;
 };
 
 /** Mention chip — rendered with badge-style chrome (padding + bg). */
@@ -42,6 +43,8 @@ export type InlineMention = {
    * Absent for plain-text heuristic mentions (e.g. bare `@name` tokens).
    */
   id?: string;
+  /** Exact file spelling with a backslash in a portable path segment. */
+  literalBackslash?: true;
   /** Short display name shown in the rendered pill. Defaults to label. */
   name?: string;
   /** Semantic category for the pill icon and colour. */
@@ -90,6 +93,8 @@ export type ProseBlock = {
   runs: InlineRun[];
   /** Nesting depth (for list items and blockquotes). */
   depth?: number;
+  /** Number (`2.`) or checkbox (`☑`) of a list item, empty for its further paragraphs. Bullet when absent. */
+  marker?: string;
 };
 
 /**

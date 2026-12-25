@@ -27,6 +27,7 @@ import type {
   Image,
   InlineCode,
   Link,
+  List,
   ListItem,
   Parent,
   PhrasingContent,
@@ -92,6 +93,7 @@ function phrasingsToRuns(
         kind: 'mention',
         label: displayLabel,
         id: m.target ?? m.label,
+        ...(m.literalBackslash && { literalBackslash: true }),
         name: m.name,
         mentionKind: m.mentionKind,
         iconClass: m.iconClass,
@@ -127,7 +129,11 @@ function phrasingsToRuns(
       }
 
       case 'inlineCode': {
-        runs.push({ kind: 'code', text: (node as InlineCode).value } satisfies ICode);
+        runs.push({
+          kind: 'code',
+          text: (node as InlineCode).value,
+          ...(opts.href !== undefined && { href: opts.href }),
+        } satisfies ICode);
         break;
       }
 
@@ -236,6 +242,20 @@ function mergeAdjacentTextRuns(runs: InlineRun[]): InlineRun[] {
   return merged;
 }
 
+/** Longest number that fits into the indent of a list item, such as `100.`. */
+const MAX_MARKER_LENGTH = 4;
+
+/** Puts a list number into the text, where the margin has no place for it. */
+function withInlineNumber(marker: string, runs: InlineRun[]): InlineRun[] {
+  return [{ kind: 'text', text: `${marker} ` }, ...runs];
+}
+
+/** Checkbox of a task list item (`- [x]`), undefined for other items. */
+function taskCheckbox(item: ListItem): string | undefined {
+  if (typeof item.checked !== 'boolean') return undefined;
+  return item.checked ? '☑' : '☐';
+}
+
 // ── mdast node → Block[] ────────────────────────────────────────────────────
 
 function blockToBlocks(
@@ -298,25 +318,44 @@ function blockToBlocks(
     }
 
     case 'list': {
-      const list = node as Parent;
+      const list = node as List;
+      let number = list.start ?? 1;
       for (const child of list.children) {
         const item = child as ListItem;
+        const checkbox = taskCheckbox(item);
+        let marker = list.ordered ? `${number++}.` : checkbox;
         for (const itemChild of (item as Parent).children) {
           if (itemChild.type === 'paragraph') {
             const runs = phrasingsToRuns((itemChild as Parent).children as PhrasingContent[]);
+            if (list.ordered && checkbox && itemChild === item.children[0]) {
+              runs.unshift({ kind: 'text', text: `${checkbox} ` });
+            }
             if (runs.length > 0) {
+              const inline = marker !== undefined && marker.length > MAX_MARKER_LENGTH;
               blocks.push({
                 kind: 'prose',
                 id: nextId(),
                 variant: 'list-item',
-                runs,
+                runs: inline && marker ? withInlineNumber(marker, runs) : runs,
                 depth,
+                ...(marker !== undefined && { marker: inline ? '' : marker }),
               } satisfies ProseBlock);
+              marker = '';
             }
           } else {
-            blocks.push(
-              ...blockToBlocks(itemChild as BlockContent, messageId, counter, depth + 1, false)
+            const inner = blockToBlocks(
+              itemChild as BlockContent,
+              messageId,
+              counter,
+              depth + 1,
+              false
             );
+            const [first] = inner;
+            if (marker && itemChild.type === 'heading' && first?.kind === 'prose') {
+              first.runs = withInlineNumber(marker, first.runs);
+              marker = '';
+            }
+            blocks.push(...inner);
           }
         }
       }
@@ -373,12 +412,16 @@ function blockToBlocks(
 
     // remark-math adds 'math' (block-level) — rendered as plain text for now.
     case 'math': {
-      blocks.push({
-        kind: 'prose',
-        id: nextId(),
-        variant: 'body',
-        runs: [{ kind: 'text', text: node.value }],
-      } satisfies ProseBlock);
+      const runs = phrasingsToRuns([{ type: 'text', value: node.value }]);
+      if (runs.length > 0) {
+        blocks.push({
+          kind: 'prose',
+          id: nextId(),
+          variant: inQuote ? 'quote' : 'body',
+          runs,
+          depth,
+        } satisfies ProseBlock);
+      }
       break;
     }
 

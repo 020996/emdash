@@ -17,6 +17,7 @@ import {
   type Family,
   type Query,
 } from '@emdash/wire/state';
+import { emdashExecutableConfig } from '#primitives/emdash-config/api';
 import type { EnvSource } from '#primitives/exec/api';
 import type { PathProfile } from '#primitives/path/api';
 import type { StoreHandle } from '#primitives/sqlite-store/api';
@@ -28,6 +29,7 @@ import { ConfigModel } from '#services/config-model/node';
 import { workspaceRegistryContract } from '../api/contract';
 import type {
   ActivateWorkspaceError,
+  ApproveTeamConfigError,
   CleanArtifactsError,
   CreateWorkspaceError,
   CreateWorktreeError,
@@ -40,6 +42,7 @@ import type {
 } from '../api/errors';
 import type {
   ActivateWorkspaceInput,
+  ApproveTeamConfigInput,
   CleanArtifactsInput,
   CreateWorkspaceInput,
   CreateWorktreeInput,
@@ -53,6 +56,7 @@ import type {
   ProjectConfigState,
   RefreshWorkspacesInput,
   RetryStepInput,
+  RevokeTeamConfigApprovalInput,
   RunScriptInput,
   UpdateWorktreeInput,
   WorkspaceGitSetup,
@@ -94,6 +98,9 @@ import {
   applyPersonalProjectConfigPatch,
   collectProjectConfigSources,
   resolveProjectConfig,
+  TEAM_CONFIG_PENDING_MESSAGE,
+  teamConfigDigest,
+  withheldTeamScripts,
   type ProjectConfigHostDefaults,
 } from './project-config';
 import { listRepositoryWorktrees, observeWorkspaceGit } from './scan/observe-git';
@@ -369,7 +376,11 @@ export class WorkspaceRegistryRuntime {
       resolveLifecycleConfig: async (id) => {
         await this.bootConfigHydration;
         const resolved = await this.resolveProjectConfigFor(id);
+        const untrusted = this.store.get(id) ? isUntrustedWorkspace(this.store.get(id)!) : false;
         return {
+          untrusted,
+          // Approval would not make an untrusted worktree run them, so it is not the reason.
+          withheldScripts: resolved && !untrusted ? withheldTeamScripts(resolved) : [],
           scripts: {
             prepare: resolved?.resolved.prepare?.value,
             setup: resolved?.resolved.setup?.value,
@@ -895,6 +906,82 @@ export class WorkspaceRegistryRuntime {
     return state ? ok(state) : err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
   }
 
+  async approveTeamConfig(
+    input: ApproveTeamConfigInput
+  ): Promise<Result<ProjectConfigState, ApproveTeamConfigError>> {
+    await this.bootConfigHydration;
+    const approved = await this.enqueue(
+      async (): Promise<Result<string, ApproveTeamConfigError>> => {
+        const projectRoot = this.presentProjectRoot(input.workspaceId);
+        if (!projectRoot) {
+          return err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
+        }
+        // Read the file itself: the live model keeps its last good value when a read fails
+        // and may join a read that started earlier, so neither can back an approval.
+        let entry: WorkspaceConfigEntry;
+        try {
+          entry = await readWorkspaceConfig(projectRoot.path);
+        } catch (error) {
+          return err({
+            type: 'team-config-unreadable',
+            message: `Could not read .emdash.json: ${errorMessage(error)}`,
+          });
+        }
+        if (entry.parseError) {
+          return err({
+            type: 'team-config-unreadable',
+            message: 'Could not parse .emdash.json',
+          });
+        }
+        await this.refreshConfig(projectRoot.id, projectRoot.path);
+        if (teamConfigDigest(emdashExecutableConfig(entry.config)) !== input.digest) {
+          return err({
+            type: 'team-config-changed',
+            message: 'The commands in .emdash.json changed. Review them again before approving.',
+          });
+        }
+        this.store.updatePersonalConfig(projectRoot.id, {
+          ...this.store.getPersonalConfig(projectRoot.id),
+          approvedTeamConfigDigest: input.digest,
+        });
+        this.invalidateProjectConfigForProjectRoot(projectRoot.id);
+        return ok(projectRoot.id);
+      }
+    );
+    if (!approved.success) return approved;
+    await this.settleProjectConfigsForProjectRoot(approved.data);
+    const state = await this.resolveProjectConfigFor(input.workspaceId);
+    return state ? ok(state) : err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
+  }
+
+  async revokeTeamConfigApproval(
+    input: RevokeTeamConfigApprovalInput
+  ): Promise<Result<ProjectConfigState, WorkspaceNotFoundError>> {
+    const projectRootId = await this.enqueue(() => {
+      const record = this.store.get(input.workspaceId);
+      const projectRoot = record ? this.projectRootFor(record) : null;
+      if (!projectRoot) return null;
+      const { approvedTeamConfigDigest: _revoked, ...personalConfig } =
+        this.store.getPersonalConfig(projectRoot.id);
+      this.store.updatePersonalConfig(projectRoot.id, personalConfig);
+      this.invalidateProjectConfigForProjectRoot(projectRoot.id);
+      return projectRoot.id;
+    });
+    if (!projectRootId) {
+      return err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
+    }
+    await this.bootConfigHydration;
+    await this.settleProjectConfigsForProjectRoot(projectRootId);
+    const state = await this.resolveProjectConfigFor(input.workspaceId);
+    return state ? ok(state) : err({ type: 'workspace-not-found', workspaceId: input.workspaceId });
+  }
+
+  private presentProjectRoot(workspaceId: string): DurableWorkspaceRecord | null {
+    const record = this.store.get(workspaceId);
+    const projectRoot = record ? this.projectRootFor(record) : null;
+    return projectRoot?.observedStatus === 'present' ? projectRoot : null;
+  }
+
   async importLegacyLifecycleSettings(
     input: ImportLegacyLifecycleSettingsInput
   ): Promise<Result<ProjectConfigState, WorkspaceNotFoundError>> {
@@ -1270,6 +1357,7 @@ export class WorkspaceRegistryRuntime {
         spec.branch === input.branch &&
         spec.baseRef === (input.baseRef ?? null) &&
         sameGitSetup(spec.gitSetup, input.gitSetup) &&
+        Boolean(spec.untrusted) === Boolean(input.untrusted) &&
         this.store.pathsEqual(existing.path, path.resolve(input.path)) &&
         existing.parentId === input.repositoryId;
       if (!matches) {
@@ -1326,6 +1414,7 @@ export class WorkspaceRegistryRuntime {
         baseRef: input.baseRef ?? null,
         requestedPath: input.path,
         ...(input.gitSetup !== undefined ? { gitSetup: input.gitSetup } : {}),
+        ...(input.untrusted !== undefined ? { untrusted: input.untrusted } : {}),
       },
       lastCreateOutcome: { status: 'started', at: now },
       lifecycle: null,
@@ -1464,6 +1553,13 @@ export class WorkspaceRegistryRuntime {
     await this.bootConfigHydration;
     const resolved = await this.resolveProjectConfigFor(record.id);
     const command = resolved?.resolved[input.script]?.value;
+    if (
+      resolved &&
+      !isUntrustedWorkspace(record) &&
+      withheldTeamScripts(resolved).includes(input.script)
+    ) {
+      return err({ type: 'script-not-configured', message: TEAM_CONFIG_PENDING_MESSAGE });
+    }
     if (!command) {
       return err({
         type: 'script-not-configured',
@@ -1789,6 +1885,13 @@ export class WorkspaceRegistryRuntime {
     }
   }
 
+  /** The scheduler's config watch: rereads one present record's `.emdash.json`. */
+  async rereadConfigFile(id: string): Promise<void> {
+    if (this.disposed) return;
+    const record = this.store.get(id);
+    if (record?.observedStatus === 'present') await this.refreshConfig(record.id, record.path);
+  }
+
   private async hydrateBootConfigs(): Promise<void> {
     await Promise.all(
       this.store
@@ -1809,24 +1912,22 @@ export class WorkspaceRegistryRuntime {
     if (!record) return null;
     const repository = this.projectRootFor(record);
     if (!repository) return null;
-    const projectRecords = this.store
-      .list()
-      .filter(
-        (candidate) => candidate.id === repository.id || candidate.parentId === repository.id
-      );
-    const entry = this.configs.get(record.id);
+    // Lifecycle configuration is owned by the project root. A worktree's own
+    // `.emdash.json` is never an execution input.
+    const entry = this.configs.get(repository.id);
     const personalConfig = this.store.getPersonalConfig(repository.id);
     const resolved = resolveProjectConfig({
       personalConfig,
       workspaceConfig: entry?.config ?? {},
       hostSettings: await this.getHostSettings(),
+      untrusted: isUntrustedWorkspace(record),
     });
     return {
       workspaceId: record.id,
       repositoryId: repository.id,
       ...resolved,
       personalConfig,
-      sources: collectProjectConfigSources(projectRecords, this.configs, (path) =>
+      sources: collectProjectConfigSources([repository], this.configs, (path) =>
         this.store.pathKey(path)
       ),
       legacyDesktopSettingsMigrated: this.store.hasMigratedLegacyDesktopSettings(repository.id),
@@ -2098,7 +2199,10 @@ export class WorkspaceRegistryRuntime {
 
   private toWire(record: DurableWorkspaceRecord): WorkspaceRecord {
     const overlay = this.overlays.get(record.id);
-    const configEntry = this.configs.get(record.id);
+    const projectRoot = this.projectRootFor(record);
+    const configEntry = projectRoot
+      ? this.configs.get(projectRoot.id)
+      : this.configs.get(record.id);
     const config = configEntry
       ? {
           scripts: {
@@ -2132,11 +2236,12 @@ export class WorkspaceRegistryRuntime {
       };
       lifecycle = [...(lifecycle ?? []).filter((step) => step.id !== running.id), running];
     }
+    const notices = overlay?.notices ?? [];
     const runtime =
-      overlay !== undefined || lifecycle !== null
+      overlay !== undefined || lifecycle !== null || notices.length > 0
         ? {
             creation: overlay?.creation ?? null,
-            notices: overlay?.notices ?? [],
+            notices,
             activation: overlay?.activation ?? null,
             lifecycle,
           }
@@ -2176,6 +2281,13 @@ function errorMessage(error: unknown): string {
  * records round-trip through JSON, so a field-by-field canonical form is compared
  * instead of the raw objects.
  */
+function isUntrustedWorkspace(record: DurableWorkspaceRecord): boolean {
+  if (record.creation?.untrusted !== undefined) return record.creation.untrusted;
+  return /^refs\/(pull|merge-requests)\//.test(
+    record.creation?.gitSetup?.fetchBranch?.sourceRef ?? ''
+  );
+}
+
 function sameGitSetup(a?: WorkspaceGitSetup, b?: WorkspaceGitSetup): boolean {
   const canonical = (setup?: WorkspaceGitSetup) =>
     setup === undefined

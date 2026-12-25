@@ -18,6 +18,41 @@ function stripQuotes(value: string): string {
 }
 
 /**
+ * Rewrites the `Keyword=value` spelling that ssh_config allows to `Keyword value`.
+ */
+function normalizeSeparator(line: string): string {
+  return line.replace(/^([a-z]+)\s*=\s*/i, '$1 ');
+}
+
+/**
+ * Drops a trailing comment the way ssh does: a `#` that starts a word
+ * outside quotes ends the line, and a backslash keeps the next character in the
+ * word. ProxyCommand keeps the rest of its line.
+ */
+function stripTrailingComment(line: string): string {
+  if (/^ProxyCommand\s/i.test(line)) return line;
+  let quote = '';
+  let inWord = false;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (char === '\\') {
+      i++;
+      inWord = true;
+    } else if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === ' ' || char === '\t') {
+      inWord = false;
+    } else if (char === '#' && !inWord) {
+      return line.slice(0, i).trimEnd();
+    } else {
+      if (char === '"' || char === "'") quote = char;
+      inWord = true;
+    }
+  }
+  return line;
+}
+
+/**
  * Expands a leading `~` or `~/` to the user's home directory.
  */
 function expandTilde(filePath: string): string {
@@ -32,7 +67,7 @@ function expandTilde(filePath: string): string {
 
 /**
  * Parses ~/.ssh/config and returns an array of host entries.
- * Skips wildcard host patterns (containing * or ?).
+ * Skips wildcard host patterns (containing * or ?) and negated ones (starting with !).
  */
 export async function parseSshConfigFile(): Promise<SshConfigHost[]> {
   const configPath = join(homedir(), '.ssh', 'config');
@@ -59,7 +94,9 @@ async function readSshConfigWithIncludes(
   const expandedLines: string[] = [];
 
   for (const line of content.split('\n')) {
-    const includeMatch = line.trim().match(/^Include\s+(.+)$/i);
+    const includeMatch = stripTrailingComment(normalizeSeparator(line.trim())).match(
+      /^Include\s+(.+)$/i
+    );
     if (!includeMatch) {
       expandedLines.push(line);
       continue;
@@ -113,7 +150,7 @@ export function parseSshConfigContent(content: string): SshConfigHost[] {
   };
 
   for (const line of lines) {
-    const trimmed = line.trim();
+    const trimmed = stripTrailingComment(normalizeSeparator(line.trim()));
 
     // Skip empty lines and comments
     if (!trimmed || trimmed.startsWith('#')) continue;
@@ -126,8 +163,19 @@ export function parseSshConfigContent(content: string): SshConfigHost[] {
         .trim()
         .split(/\s+/)
         .map(stripQuotes)
-        .filter((host) => host && !host.includes('*') && !host.includes('?'));
+        .filter(
+          (host) => host && !host.startsWith('!') && !host.includes('*') && !host.includes('?')
+        );
       currentConfig = currentAliases.length > 0 ? {} : null;
+      continue;
+    }
+
+    // A Match block ends the Host block; its settings belong to no single alias. So does a
+    // Host line whose patterns are all behind a `#` (`Host # old`): ssh applies it to no host.
+    if (/^Match\s/i.test(trimmed) || /^Host$/i.test(trimmed)) {
+      flushCurrentHost();
+      currentAliases = [];
+      currentConfig = null;
       continue;
     }
 

@@ -27,14 +27,18 @@ export type LineLayout = {
   top: number;
   /** Left indent in px (for list items, blockquotes). */
   left: number;
+  /** Explicit breaks before this line, absent for visual wraps. */
+  breaksBefore?: number;
   fragments: FragmentLayout[];
 };
 
-/** Optional absolute bullet marker (list items). */
+/** Optional absolute bullet or number marker (list items). */
 export type BulletLayout = {
   x: number;
   top: number;
   char: string;
+  /** Numbers end at `x`, so their dots line up; a bullet is centered on it. */
+  alignEnd?: boolean;
 };
 
 /** Prose block with pre-computed line/fragment geometry. */

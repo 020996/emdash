@@ -8,6 +8,7 @@ import type {
   TabViewContext,
 } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider';
 import { createTabProvider } from '@core/primitives/workbench-shell/browser/tabs/core/tab-provider-registry';
+import type { MissingConversationTab } from './close-tab-on-membership-loss';
 import { ConversationTabBarItem, ConversationTabBarItemDragPreview } from './conversation-tab-item';
 import { ConversationTabResource } from './conversation-tab-resource';
 import { ConversationsPanel } from './conversations-panel';
@@ -28,10 +29,12 @@ const ConversationTabContent = observer(function ConversationTabContent() {
   return <ConversationsPanel />;
 });
 
+export type ConversationTab = ConversationTabResource | MissingConversationTab;
+
 export const conversationTabProvider: TabProvider<
   'conversation',
   ConversationState,
-  ConversationTabResource,
+  ConversationTab,
   ConversationOpenArgs
 > = createTabProvider({
   kind: 'conversation',
@@ -48,22 +51,16 @@ export const conversationTabProvider: TabProvider<
     entry: TabEntry<ConversationState>,
     handle: TabHandle,
     ctx: TabViewContext
-  ): ConversationTabResource {
+  ): ConversationTab {
     const taskCtx = ctx as TaskTabContext;
-    const store = conversationRegistry
-      .get(taskCtx.taskId)
-      ?.conversations.get(entry.state.conversationId);
+    const { conversationId } = entry.state;
+    const store = conversationRegistry.get(taskCtx.taskId)?.conversations.get(conversationId);
     if (!store) {
-      // Conversation not found; return a dummy resource that will auto-close. The provider's
-      // dispose releases the session; the engine calls the resource's dispose as well.
-      const dummy: ConversationTabResource = {
-        store: undefined as never,
-        dispose: () => {},
-        onActivate: undefined,
-      } as unknown as ConversationTabResource;
-      // Auto-close on next tick.
-      setTimeout(() => void handle.close(), 0);
-      return dummy;
+      // Reopen and restore bypass onBeforeOpen, and a terminal tab needs its store. Never acquire
+      // (and so hydrate) a conversation this task does not have; close the placeholder on the
+      // next tick instead, unless its entry is replaced before then.
+      const timer = setTimeout(() => void handle.close(), 0);
+      return { store: null, dispose: () => clearTimeout(timer) };
     }
     return new ConversationTabResource(store, taskCtx.taskId, handle);
   },
@@ -74,8 +71,8 @@ export const conversationTabProvider: TabProvider<
   commands: {
     rename: {
       label: 'Rename',
-      exec: (resource: ConversationTabResource, name?: string) => {
-        if (name) resource.rename(name);
+      exec: (resource: ConversationTab, name?: string) => {
+        if (name && resource.store) resource.rename(name);
       },
     },
   },

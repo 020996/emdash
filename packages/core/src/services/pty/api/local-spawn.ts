@@ -1,4 +1,3 @@
-import { getWindowsEnvValue } from '#primitives/agent-env/api';
 import {
   assertFitsOneArgument,
   formatCommandLine,
@@ -7,7 +6,14 @@ import {
   type CommandSpec,
   type NativeInvocation,
 } from '#primitives/exec/api';
-import { planExecutableLaunch, planShellLaunch, type FileExists } from '#primitives/exec/node';
+import {
+  planExecutableLaunch,
+  planShellLaunch,
+  resolveCmdExecutable,
+  withWindowsSafeExeSearchEnv,
+  type FileExists,
+} from '#primitives/exec/node';
+import { terminalShellBasename, terminalShellFamily } from '#primitives/terminal-shell/api';
 import { buildTmuxShellLine } from './tmux-commands';
 
 export type ResolvedPtyShellProfile = {
@@ -74,7 +80,7 @@ function getPosixShell(env: NodeJS.ProcessEnv): string {
 }
 
 function getWindowsShell(env: NodeJS.ProcessEnv): string {
-  return getWindowsEnvValue(env, 'ComSpec') || 'C:\\Windows\\System32\\cmd.exe';
+  return resolveCmdExecutable(env);
 }
 
 function getResolvedShell(intent: PtySpawnIntent, env: NodeJS.ProcessEnv): string {
@@ -129,6 +135,23 @@ function formatArgvForShell(
   }
 }
 
+/**
+ * `line`, run once the setup succeeds. For the sh family the setup stays at the top level and
+ * ends at a newline, so a setup that ends in `;` or a comment cannot swallow the line, and
+ * `set -e` and aliases behave as in a script. csh and fish keep `&&`.
+ */
+function afterShellSetup(
+  setup: string,
+  line: string,
+  shell: string,
+  profile: ResolvedPtyShellProfile | undefined
+): string {
+  const family = profile?.family ?? terminalShellFamily(shell);
+  const shellId = profile?.resolvedShellId ?? terminalShellBasename(shell);
+  if (family !== 'posix' || shellId === 'fish') return `${setup} && ${line}`;
+  return `${setup}\ncase $? in 0) ;; *) exit $? ;; esac\n${line}`;
+}
+
 function wrapCmdExeCommandLine(commandLine: string): string {
   return commandLine.startsWith('"') ? `"${commandLine}"` : commandLine;
 }
@@ -175,6 +198,8 @@ function resolveWindowsSpawn(
   fileExists?: FileExists
 ): ResolvedPlatformSpawn {
   const warnings = windowsWarnings(intent);
+  const resolvedEnv =
+    intent.kind === 'run-command' ? withWindowsSafeExeSearchEnv(env, 'win32') : env;
   const shell = intent.shellProfile?.executable ?? getWindowsShell(env);
 
   if (intent.kind === 'interactive-shell') {
@@ -202,7 +227,7 @@ function resolveWindowsSpawn(
       return windowsShellLineSpawn({
         commandLine: combineShellSetup(intent.shellSetup, `exec ${reenter}`, family),
         cwd: intent.cwd,
-        env,
+        env: resolvedEnv,
         shellProfile: intent.shellProfile,
         warnings,
       });
@@ -219,7 +244,7 @@ function resolveWindowsSpawn(
     return windowsShellLineSpawn({
       commandLine: combineShellSetup(intent.shellSetup, intent.command.commandLine, family),
       cwd: intent.cwd,
-      env,
+      env: resolvedEnv,
       shellProfile: intent.shellProfile,
       warnings,
     });
@@ -228,14 +253,30 @@ function resolveWindowsSpawn(
   const { command, args } = intent.command;
   if (intent.shellSetup) {
     const family = intent.shellProfile?.family ?? 'windows-cmd';
-    return windowsShellLineSpawn({
-      commandLine: combineShellSetup(
-        intent.shellSetup,
-        formatCommandLine({ command, args }, family),
-        family
-      ),
+    const planned = planExecutableLaunch({
+      platform: 'win32',
+      command,
+      args,
       cwd: intent.cwd,
-      env,
+      env: resolvedEnv,
+      shellProfile: intent.shellProfile,
+      fileExists,
+    });
+    const plannedCommandLine =
+      planned.diagnostics.length === 0
+        ? planned.invocation.kind === 'argv'
+          ? formatCommandLine(
+              { command: planned.invocation.executable, args: [...planned.invocation.argv] },
+              family
+            )
+          : family === 'windows-cmd'
+            ? planned.invocation.rawArguments.replace(/^\/d \/s \/c /i, '')
+            : formatCommandLine({ command: planned.resolvedExecutable ?? command, args }, family)
+        : formatCommandLine({ command, args }, family);
+    return windowsShellLineSpawn({
+      commandLine: combineShellSetup(intent.shellSetup, plannedCommandLine, family),
+      cwd: intent.cwd,
+      env: resolvedEnv,
       shellProfile: intent.shellProfile,
       warnings,
     });
@@ -244,7 +285,7 @@ function resolveWindowsSpawn(
     return windowsShellLineSpawn({
       commandLine: argvToPosixShellLine(intent, command, args),
       cwd: intent.cwd,
-      env,
+      env: resolvedEnv,
       shellProfile: intent.shellProfile,
       warnings,
     });
@@ -255,7 +296,7 @@ function resolveWindowsSpawn(
     command,
     args,
     cwd: intent.cwd,
-    env,
+    env: resolvedEnv,
     shellProfile: intent.shellProfile,
     fileExists,
   });
@@ -277,9 +318,14 @@ function resolvePosixSpawn(
       return {
         invocation: argvInvocation(shell, [
           ...setupWrapperArgs,
-          `${intent.shellSetup} && ${execLine(
-            formatArgvForShell({ command: shell, args: interactiveArgs }, intent.shellProfile)
-          )}`,
+          afterShellSetup(
+            intent.shellSetup,
+            execLine(
+              formatArgvForShell({ command: shell, args: interactiveArgs }, intent.shellProfile)
+            ),
+            shell,
+            intent.shellProfile
+          ),
         ]),
         cwd: intent.cwd,
         warnings: [],
@@ -319,7 +365,7 @@ function resolvePosixSpawn(
       ? intent.command.commandLine
       : argvToPosixShellLine(intent, intent.command.command, intent.command.args);
   const fullCommandLine = intent.shellSetup
-    ? `${intent.shellSetup} && ${commandLine}`
+    ? afterShellSetup(intent.shellSetup, commandLine, shell, intent.shellProfile)
     : commandLine;
 
   return {
@@ -349,7 +395,13 @@ export function resolveLocalPtySpawn({
   env: Record<string, string>;
   fileExists?: FileExists;
 }): ResolvedLocalPtySpawn {
-  if (platform === 'win32') return { ...resolveWindowsSpawn(intent, env, fileExists), env };
+  if (platform === 'win32') {
+    const resolved = resolveWindowsSpawn(intent, env, fileExists);
+    return {
+      ...resolved,
+      env: intent.kind === 'run-command' ? withWindowsSafeExeSearchEnv(env, platform) : env,
+    };
+  }
 
   const resolved = fitsLinuxArguments(resolvePosixSpawn(intent, env, platform), platform);
   if (!intent.tmux) return { ...resolved, env };

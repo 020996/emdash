@@ -4,9 +4,16 @@ import {
   type PageNavSection,
   type PageSidebarMenuItem,
 } from '@emdash/ui/react/patterns';
-import { Breadcrumbs, Kbd, SearchInput } from '@emdash/ui/react/primitives';
+import {
+  Breadcrumbs,
+  DropdownMenu,
+  Icon,
+  Kbd,
+  SearchInput,
+  TriggerButton,
+} from '@emdash/ui/react/primitives';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   matchedTabsForQuery,
   searchSettings,
@@ -72,6 +79,37 @@ export const SettingsPage = observer(function SettingsPage({
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusSearchAfterMenuCloseRef = useRef(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // The portal outlives its trigger when the container switches to sidebar navigation.
+  useEffect(() => {
+    const trigger = menuTriggerRef.current;
+    if (!menuOpen || !trigger) return;
+    const observer = new ResizeObserver(() => {
+      if (!trigger.checkVisibility()) {
+        // The trigger can be hidden between this callback and Base UI's
+        // asynchronous focus restoration. Pin the intended fallback so the
+        // closing menu cannot try to restore focus to the disappearing trigger.
+        focusSearchAfterMenuCloseRef.current = true;
+        setMenuOpen(false);
+      }
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [menuOpen]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen && focusSearchAfterMenuCloseRef.current) {
+      // ResizeObserver closes the portal while Base UI restores focus in a
+      // later passive-effect microtask. Reassert the fallback before that
+      // asynchronous restoration can leave focus on the document body.
+      focusSearchAfterMenuCloseRef.current = false;
+      searchInputRef.current?.focus();
+    }
+  }, [menuOpen]);
+
   const query = searchQuery.trim();
   const isSearching = query.length > 0;
   const activePage = settingsPageContributions.find(({ id }) => id === activeTab);
@@ -131,6 +169,11 @@ export const SettingsPage = observer(function SettingsPage({
     searchInputRef.current?.focus();
   }, []);
 
+  const handleMenuOpenChange = useCallback((open: boolean) => {
+    if (open) focusSearchAfterMenuCloseRef.current = false;
+    setMenuOpen(open);
+  }, []);
+
   useChordKeydown(
     'Mod+F',
     (event) => {
@@ -150,14 +193,60 @@ export const SettingsPage = observer(function SettingsPage({
     { enabled: true }
   );
 
+  const menuLabel = visibleItems.length ? activePage?.label : 'No settings found';
+  const selectPage = (item: PageNavItem) => {
+    const page = settingsPageContributions.find(({ id }) => id === item.id);
+    if (page) onTabChange(page.id);
+  };
+
   return (
     <SettingsSearchProvider query={searchQuery} setQuery={setSearchQuery}>
       <PageLayout
+        responsiveSidebar
         sidebar={
           <PageLayout.SidebarMenu
             items={visibleItems}
             activeId={activeTab}
             draggable
+            compactMenu={
+              <DropdownMenu.Root open={menuOpen} onOpenChange={handleMenuOpenChange}>
+                <DropdownMenu.Trigger
+                  ref={menuTriggerRef}
+                  render={<TriggerButton aria-label={`Settings page, ${menuLabel}`} />}
+                >
+                  {menuLabel}
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content
+                  width="content"
+                  finalFocus={() =>
+                    focusSearchAfterMenuCloseRef.current
+                      ? searchInputRef.current
+                      : menuTriggerRef.current?.checkVisibility()
+                        ? true
+                        : searchInputRef.current
+                  }
+                  className="[-webkit-app-region:no-drag] *:[-webkit-app-region:no-drag]"
+                >
+                  {visibleItems.map((item) =>
+                    item.kind ? (
+                      <div key={item.label} className="px-2 py-1.5 text-xs text-foreground-muted">
+                        {item.label}
+                      </div>
+                    ) : (
+                      <DropdownMenu.Item
+                        key={item.id}
+                        aria-current={item.id === activeTab ? 'page' : undefined}
+                        onClick={() => selectPage(item)}
+                      >
+                        {item.label}
+                        {item.badge && <DropdownMenu.Shortcut>{item.badge}</DropdownMenu.Shortcut>}
+                        {item.id === activeTab && <Icon name="check" size="sm" />}
+                      </DropdownMenu.Item>
+                    )
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            }
             header={
               <SearchInput
                 ref={searchInputRef}
@@ -171,10 +260,7 @@ export const SettingsPage = observer(function SettingsPage({
               />
             }
             emptyMessage={isSearching ? 'No settings found' : undefined}
-            onSelect={(item) => {
-              const page = settingsPageContributions.find(({ id }) => id === item.id);
-              if (page) onTabChange(page.id);
-            }}
+            onSelect={selectPage}
           />
         }
       >

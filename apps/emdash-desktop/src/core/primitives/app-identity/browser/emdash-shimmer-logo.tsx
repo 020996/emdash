@@ -52,7 +52,6 @@ export function EmdashShimmerLogo({
               values={`0 0; ${NATURAL_WIDTH * 2} 0; ${NATURAL_WIDTH * 2} 0`}
               keyTimes="0; 0.9; 1"
               dur="7s"
-              repeatCount="indefinite"
             />
           )}
         </linearGradient>

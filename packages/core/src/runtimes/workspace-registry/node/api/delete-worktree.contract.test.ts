@@ -21,6 +21,7 @@ import {
   type WorkspaceRegistryDb,
 } from '#runtimes/workspace-registry/node/persistence/store';
 import { WorkspaceRegistryRuntime } from '#runtimes/workspace-registry/node/runtime';
+import { approveCurrentTeamConfig } from '#runtimes/workspace-registry/node/team-config-test-support';
 import { LocalAttachmentStore } from '#services/attachments/node/local-attachment-store';
 import { createWorkspaceRegistryController } from './controller';
 
@@ -124,14 +125,13 @@ describe('workspace registry deleteWorktree', () => {
 
   it('deleting an active worktree kills sessions, runs teardown, removes the artifact, and drops the record', async () => {
     const repoPath = await makeRepo(root, 'repo');
-    await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
-    const worktree = await createWorktree('ws-repo', 'active');
     await fs.writeFile(
-      path.join(worktree.path, '.emdash.json'),
+      path.join(repoPath, '.emdash.json'),
       JSON.stringify({ scripts: { teardown: 'echo teardown >> ../teardown-log' } })
     );
-    // The config live model refreshes on scans; stand in for the watcher settling.
-    await wire.client.refresh({ workspaceId: 'wt-active' });
+    await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
+    await approveCurrentTeamConfig(wire.client, 'ws-repo');
+    const worktree = await createWorktree('ws-repo', 'active');
     const activated = await wire.client.activateWorkspace({ workspaceId: 'wt-active' });
     expect(activated.success).toBe(true);
 
@@ -262,15 +262,15 @@ describe('workspace registry deleteWorktree', () => {
     '%s runs teardown without an in-memory activation',
     async (action) => {
       const repoPath = await makeRepo(root, 'repo');
-      await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
-      const worktree = await createWorktree('ws-repo', 'cold');
       await fs.writeFile(
-        path.join(worktree.path, '.emdash.json'),
+        path.join(repoPath, '.emdash.json'),
         JSON.stringify({
-          scripts: { teardown: 'test -f .emdash.json && echo teardown >> ../teardown-log' },
+          scripts: { teardown: 'echo teardown >> ../teardown-log' },
         })
       );
-      await wire.client.refresh({ workspaceId: 'wt-cold' });
+      await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
+      await approveCurrentTeamConfig(wire.client, 'ws-repo');
+      const worktree = await createWorktree('ws-repo', 'cold');
       if (action !== 'never-activated') {
         expect((await wire.client.activateWorkspace({ workspaceId: 'wt-cold' })).success).toBe(
           true
@@ -301,15 +301,13 @@ describe('workspace registry deleteWorktree', () => {
 
   it('a failed teardown after restart is durable and a removal retry proceeds without rerunning it', async () => {
     const repoPath = await makeRepo(root, 'repo');
-    await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
-    const worktree = await createWorktree('ws-repo', 'cold-failure');
     await fs.writeFile(
-      path.join(worktree.path, '.emdash.json'),
-      JSON.stringify({
-        scripts: { teardown: 'echo attempted >> ../teardown-log; exit 9' },
-      })
+      path.join(repoPath, '.emdash.json'),
+      JSON.stringify({ scripts: { teardown: 'echo attempted >> ../teardown-log; exit 9' } })
     );
-    await wire.client.refresh({ workspaceId: worktree.id });
+    await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
+    await approveCurrentTeamConfig(wire.client, 'ws-repo');
+    const worktree = await createWorktree('ws-repo', 'cold-failure');
     await wire.client.activateWorkspace({ workspaceId: worktree.id });
     rebuildRuntime();
     expect(
@@ -418,13 +416,13 @@ describe('workspace registry deleteWorktree', () => {
 
   it('a failing teardown fails the delete at the teardown stage; the artifact stays; the retry converges', async () => {
     const repoPath = await makeRepo(root, 'repo');
-    await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
-    const worktree = await createWorktree('ws-repo', 'torn');
     await fs.writeFile(
-      path.join(worktree.path, '.emdash.json'),
+      path.join(repoPath, '.emdash.json'),
       JSON.stringify({ scripts: { teardown: 'echo torn down >&2; exit 9' } })
     );
-    await wire.client.refresh({ workspaceId: 'wt-torn' });
+    await wire.client.createWorkspace({ workspaceId: 'ws-repo', path: repoPath });
+    await approveCurrentTeamConfig(wire.client, 'ws-repo');
+    const worktree = await createWorktree('ws-repo', 'torn');
     expect((await wire.client.activateWorkspace({ workspaceId: 'wt-torn' })).success).toBe(true);
 
     const deleted = await wire.client.deleteWorktree({
@@ -459,6 +457,7 @@ describe('workspace registry deleteWorktree', () => {
       JSON.stringify({ scripts: { teardown: 'exit 3' } })
     );
     await wire.client.refresh({ workspaceId: 'ws-repo' });
+    await approveCurrentTeamConfig(wire.client, 'ws-repo');
     expect((await wire.client.activateWorkspace({ workspaceId: 'ws-repo' })).success).toBe(true);
 
     const deleted = await wire.client.deleteWorkspace({ workspaceId: 'ws-repo' });
@@ -483,6 +482,7 @@ describe('workspace registry deleteWorktree', () => {
       JSON.stringify({ scripts: { teardown: 'echo teardown >> ../repo-teardown-log' } })
     );
     await wire.client.refresh({ workspaceId: 'ws-repo' });
+    await approveCurrentTeamConfig(wire.client, 'ws-repo');
     const activated = await wire.client.activateWorkspace({ workspaceId: 'ws-repo' });
     expect(activated.success).toBe(true);
 

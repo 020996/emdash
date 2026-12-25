@@ -176,7 +176,7 @@ export const ChangesPanel = observer(function ChangesPanel() {
     return null;
   }
 
-  return <ChangesPanelSections changesView={changesView} />;
+  return <ChangesPanelSections changesView={changesView} statusIssue={gitCheckout.statusIssue} />;
 });
 
 /**
@@ -195,8 +195,10 @@ export const ChangesPanel = observer(function ChangesPanel() {
  */
 const ChangesPanelSections = observer(function ChangesPanelSections({
   changesView,
+  statusIssue,
 }: {
   changesView: ChangesViewStore;
+  statusIssue: string | undefined;
 }) {
   const taskView = useTaskComposition();
   // One storage facade per composition. The panel renders below the task
@@ -207,7 +209,9 @@ const ChangesPanelSections = observer(function ChangesPanelSections({
   );
 
   const expanded = changesView.expandedSections;
-  const expandedIds = SECTION_IDS.filter((id) => expanded[id]);
+  // File sections can auto-collapse when a failed status projects to empty lists.
+  const visibleIds: readonly SectionId[] = statusIssue ? ['pullRequests'] : SECTION_IDS;
+  const expandedIds = visibleIds.filter((id) => expanded[id]);
 
   const { defaultLayout, onLayoutChanged: persist } = useResizableDefaultLayout({
     id: SECTIONS_STORAGE_ID,
@@ -239,7 +243,7 @@ const ChangesPanelSections = observer(function ChangesPanelSections({
   const [prSyncError, setPrSyncError] = useState<string | null>(null);
 
   const hasLaterExpanded = (id: SectionId) =>
-    SECTION_IDS.slice(SECTION_IDS.indexOf(id) + 1).some((later) => expanded[later]);
+    visibleIds.slice(visibleIds.indexOf(id) + 1).some((later) => expanded[later]);
 
   const sections: Array<{
     id: SectionId;
@@ -258,11 +262,17 @@ const ChangesPanelSections = observer(function ChangesPanelSections({
   // A collapsed PR section docks at the bottom; expanding it moves it back into the group.
   const dockedPrSection = expanded.pullRequests ? undefined : sections[2];
   const groupSections = dockedPrSection ? sections.slice(0, 2) : sections;
+  const visibleSections = groupSections.filter(({ id }) => visibleIds.includes(id));
 
   return (
     <div className="flex h-full flex-col">
       <CommitCard />
       <MergeChangesSection />
+      {statusIssue && (
+        <div className="shrink-0">
+          <EmptyState role="status" label={statusIssue} />
+        </div>
+      )}
       <Resizable.Group
         orientation="vertical"
         className="min-h-0 flex-1"
@@ -274,7 +284,7 @@ const ChangesPanelSections = observer(function ChangesPanelSections({
         onLayoutChanged={handleLayoutChanged}
         disableCursor
       >
-        {groupSections.map(({ id, header, body }) => (
+        {visibleSections.map(({ id, header, body }) => (
           // Fragments create no DOM nodes, so headers, panels, and handles
           // stay direct DOM children of the Group as the library requires.
           <Fragment key={id}>
